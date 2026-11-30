@@ -34,7 +34,8 @@ server on every switch: plain gRPC on port 6030 in the `mgmt` VRF, no TLS (lab).
 Kubernetes `gnmic` collector (`make run VENDOR=kubernetes ARGS="--tags gnmi"`) streams
 interface state and counters, BGP neighbor and per-address-family prefix counts (underlay and
 EVPN, all VRFs) and CPU/memory from them into Prometheus; the Grafana dashboard
-**Arista VXLAN Fabric** (`http://192.168.122.60/d/arista-fabric`) shows it.
+**Arista VXLAN Fabric** (`http://192.168.122.60/d/arista-fabric`) shows it. The same tag
+enables [eAPI](#eapi-for-the-grafana-dashboards), which feeds that dashboard's NTP and DNS row.
 
 - Check by hand: `show management api gnmi` on a switch, then
   `gnmic -a <mgmt-ip>:6030 -u monitor -p <pw> --insecure get --path /interfaces/interface[name=Ethernet1]/state`.
@@ -257,10 +258,15 @@ git push origin --delete feature/arista-add-vlan30    # delete it on GitHub (or 
 - Turning on `no bgp default ipv4-unicast` and changing the anycast MAC will
   briefly reset BGP sessions and gateway ARP entries - push in a maintenance window.
 
-## eAPI for the VXLAN dashboard (VTEPs)
+## eAPI for the Grafana dashboards
 
-The Grafana "Arista VXLAN Statistics" dashboard reads `show vxlan vni` / `show vxlan vtep` over eAPI
-using the same read-only `monitor` user as gNMI. `ansible-playbook site.yml --tags telemetry` now configures it on the leafs and border leafs; the equivalent EOS config is:
+The Kubernetes json-exporter polls eAPI with the same read-only `monitor` user as gNMI:
+
+- **All switches:** `show ntp status`, `show ntp associations`, `show ip name-server` for the NTP and
+  DNS row of "Arista VXLAN Fabric".
+- **Leafs and border leafs:** `show vxlan vni`, `show vxlan vtep` for "Arista VXLAN Statistics".
+
+`ansible-playbook site.yml --tags telemetry` configures it on every switch; the equivalent EOS config is:
 
 ```
 management api http-commands

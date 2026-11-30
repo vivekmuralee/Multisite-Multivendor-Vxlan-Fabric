@@ -52,10 +52,10 @@
           "uid": "prometheus"
         },
         "query": {
-          "query": "label_values(probe_success{region=~\"$region\"}, instance)",
+          "query": "label_values(probe_success{region=~\"$region\",region!=\"\"}, instance)",
           "refId": "ep"
         },
-        "definition": "label_values(probe_success{region=~\"$region\"}, instance)",
+        "definition": "label_values(probe_success{region=~\"$region\",region!=\"\"}, instance)",
         "multi": true,
         "includeAll": true,
         "allValue": ".*",
@@ -94,7 +94,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum(probe_success{instance=~\"$endpoint\",region=~\"$region\"})",
+          "expr": "sum(probe_success{instance=~\"$endpoint\",region=~\"$region\",region!=\"\"})",
           "legendFormat": "",
           "refId": "A"
         }
@@ -155,7 +155,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "count(probe_success{instance=~\"$endpoint\",region=~\"$region\"} == 0) or vector(0)",
+          "expr": "count(probe_success{instance=~\"$endpoint\",region=~\"$region\",region!=\"\"} == 0) or vector(0)",
           "legendFormat": "",
           "refId": "A"
         }
@@ -216,7 +216,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "avg(probe_icmp_duration_seconds{instance=~\"$endpoint\",region=~\"$region\",phase=\"rtt\"})",
+          "expr": "avg(probe_icmp_duration_seconds{instance=~\"$endpoint\",region=~\"$region\",region!=\"\",phase=\"rtt\"})",
           "legendFormat": "",
           "refId": "A"
         }
@@ -281,7 +281,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "avg(avg_over_time(probe_success{instance=~\"$endpoint\",region=~\"$region\"}[24h])) * 100",
+          "expr": "avg(avg_over_time(probe_success{instance=~\"$endpoint\",region=~\"$region\",region!=\"\"}[24h])) * 100",
           "legendFormat": "",
           "refId": "A"
         }
@@ -346,7 +346,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "max by (instance, provider, region) (probe_success{instance=~\"$endpoint\",region=~\"$region\"})",
+          "expr": "max by (instance, provider, region) (probe_success{instance=~\"$endpoint\",region=~\"$region\",region!=\"\"})",
           "legendFormat": "",
           "refId": "A",
           "instant": true,
@@ -358,7 +358,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "max by (instance) (probe_icmp_duration_seconds{instance=~\"$endpoint\",region=~\"$region\",phase=\"rtt\"})",
+          "expr": "max by (instance) (probe_icmp_duration_seconds{instance=~\"$endpoint\",region=~\"$region\",region!=\"\",phase=\"rtt\"})",
           "legendFormat": "",
           "refId": "B",
           "instant": true,
@@ -370,7 +370,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "avg_over_time(probe_success{instance=~\"$endpoint\",region=~\"$region\"}[24h]) * 100",
+          "expr": "avg_over_time(probe_success{instance=~\"$endpoint\",region=~\"$region\",region!=\"\"}[24h]) * 100",
           "legendFormat": "",
           "refId": "C",
           "instant": true,
@@ -382,7 +382,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "max_over_time(probe_icmp_duration_seconds{instance=~\"$endpoint\",region=~\"$region\",phase=\"rtt\"}[1h])",
+          "expr": "max_over_time(probe_icmp_duration_seconds{instance=~\"$endpoint\",region=~\"$region\",region!=\"\",phase=\"rtt\"}[1h])",
           "legendFormat": "",
           "refId": "D",
           "instant": true,
@@ -394,7 +394,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "min_over_time(probe_icmp_duration_seconds{instance=~\"$endpoint\",region=~\"$region\",phase=\"rtt\"}[1h])",
+          "expr": "min_over_time(probe_icmp_duration_seconds{instance=~\"$endpoint\",region=~\"$region\",region!=\"\",phase=\"rtt\"}[1h])",
           "legendFormat": "",
           "refId": "E",
           "instant": true,
@@ -557,7 +557,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "probe_icmp_duration_seconds{instance=~\"$endpoint\",region=~\"$region\",phase=\"rtt\"}",
+          "expr": "probe_icmp_duration_seconds{instance=~\"$endpoint\",region=~\"$region\",region!=\"\",phase=\"rtt\"}",
           "legendFormat": "{{region}} {{instance}}",
           "refId": "A"
         }
@@ -610,7 +610,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "probe_success{instance=~\"$endpoint\",region=~\"$region\"}",
+          "expr": "probe_success{instance=~\"$endpoint\",region=~\"$region\",region!=\"\"}",
           "legendFormat": "{{region}} {{instance}}",
           "refId": "A"
         }
@@ -665,7 +665,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "stddev_over_time(probe_icmp_duration_seconds{instance=~\"$endpoint\",region=~\"$region\",phase=\"rtt\"}[5m])",
+          "expr": "stddev_over_time(probe_icmp_duration_seconds{instance=~\"$endpoint\",region=~\"$region\",region!=\"\",phase=\"rtt\"}[5m])",
           "legendFormat": "{{region}} {{instance}}",
           "refId": "A"
         }
@@ -718,7 +718,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "(1 - avg_over_time(probe_success{instance=~\"$endpoint\",region=~\"$region\"}[15m])) * 100",
+          "expr": "(1 - avg_over_time(probe_success{instance=~\"$endpoint\",region=~\"$region\",region!=\"\"}[15m])) * 100",
           "legendFormat": "{{region}} {{instance}}",
           "refId": "A"
         }

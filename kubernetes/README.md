@@ -204,6 +204,27 @@ the border leafs, where the PE peers will appear), reading
 - Dashboard row "BGP sessions": established / not established / resets (1h) tiles, EVPN routes
   received per switch, a per-peer table (state, uptime, IPv4 and EVPN prefixes) and an UP/DOWN timeline.
 
+### Cumulus NTP and DNS monitoring
+
+The **NTP and DNS** row at the bottom of "Cumulus VXLAN Fabric" polls all 8 switches (`bgp_targets`)
+through the same json-exporter, REST API and `monitor` user as the BGP row; nothing extra is needed on
+the switches.
+
+| Module | REST path under `/nvue_v1/service/` | Metrics (label `target`) |
+|---|---|---|
+| `cumulus_ntp` | `ntp/mgmt/server` | `cumulus_ntp_peer_info{peer_state,refid}`, `cumulus_ntp_peer_{stratum,offset_ms,delay_ms,jitter_ms,reach,last_reply_seconds}` |
+| `cumulus_ntp_config` | `ntp/mgmt/server?rev=applied` | `cumulus_ntp_server_info{server}`, present when `ntp_lb_ip` is configured |
+| `cumulus_dns_config` | `dns/mgmt/server?rev=applied` | `cumulus_dns_server_info{server}`, present when `dns_lb_ip` is configured |
+
+- **Synchronised** means one peer has `peer_state="*"` (selected by ntpd). Stratum is the peer's; the
+  switch is one lower. Reach `377` means the last 8 polls were answered.
+- **Last reply** comes from the `when` column of ntpq. Once ntpq prints it in minutes or hours the
+  value cannot be parsed, so the series stops.
+- **DNS** is checked as for Arista: configuration per switch, lookups from the cluster
+  (`fabric_dns_*` probes, `--tags internet`).
+- The panel queries expect `192.168.122.65` / `.64`; change them if the services move.
+- Deploy: `ansible-playbook site.yml --tags bgp,snmp` (`snmp` ships the dashboard JSON).
+
 ## gNMI telemetry of the Arista fabric
 `--tags gnmi` runs one `gnmic` pod (`ghcr.io/openconfig/gnmic:0.49.1`) in `monitoring`. It holds a
 gNMI `Subscribe` stream (sample, 30s) to each of the 6 Arista switches (`gnmi_targets`,
@@ -225,7 +246,8 @@ gNMI `Subscribe` stream (sample, 30s) to each of the 6 Arista switches (`gnmi_ta
   http://192.168.122.60/d/arista-fabric: reachability, cabled-port state, traffic and errors; BGP
   sessions (tiles, per-peer table with state/uptime/prefixes, UP/DOWN timeline, EVPN routes per
   switch); CPU, memory, youngest-session age. Port panels only list ports that have a
-  description (spare EOS ports are admin-up and would otherwise read as faults).
+  description (spare EOS ports are admin-up and would otherwise read as faults). An **NTP and DNS**
+  row sits at the bottom (see below; its data comes from eAPI and the blackbox exporter, not gNMI).
 - The pod is restarted on every run (the config is a mounted Secret, read only at start).
 
 ### Arista VXLAN Statistics dashboard
@@ -239,7 +261,7 @@ VTEPs, EVPN prefixes, an **IP table** of every IPv4 address with its interface s
   `/command-api` with `show vxlan vni` + `show vxlan vtep`), because EOS has no OpenConfig VXLAN model.
   Targets and the expected VNIs are `arista_eapi_targets`, `arista_l2_vnis`, `arista_l3_vnis` in
   `group_vars/all.yml`; keep the VNIs in step with `arista/group_vars/all/vars.yml`.
-- **Switch prerequisite (manual, VTEPs):** enable eAPI in the mgmt VRF
+- **Switch prerequisite:** eAPI in the mgmt VRF, pushed by `arista/` tag `telemetry`. By hand:
   ```
   management api http-commands
      protocol https
@@ -250,6 +272,32 @@ VTEPs, EVPN prefixes, an **IP table** of every IPv4 address with its interface s
   ```
 - Deploy: `ansible-playbook site.yml --tags gnmi,bgp`. The JSON paths in the `eos_vxlan` module are validated
   against vEOS 4.35.1F. Remote VTEPs are read from `interfaces.Vxlan1.vteps` (the top-level `vteps` object is empty).
+
+### Arista NTP and DNS monitoring
+
+The **NTP and DNS** row of "Arista VXLAN Fabric" has two data sources:
+
+| Source | Tag | Metrics | Panels |
+|---|---|---|---|
+| json-exporter, module `eos_netsvc`: eAPI `show ntp status`, `show ntp associations`, `show ip name-server` on all 6 switches (`gnmi_targets` addresses, user `monitor`) | `bgp` | `eos_ntp_status_info{source,status,server}`, `eos_ntp_status_stratum`, `eos_ntp_status_max_error_ms`, `eos_ntp_peer_{offset_ms,delay_ms,jitter_ms,stratum,last_received_seconds}{source,peer,condition}`, `eos_dns_server_info{source,server,vrf}` | NTP synchronised and DNS server configured tiles, per-switch table, offset and time-since-last-reply graphs |
+| blackbox-exporter, modules `fabric_dns_local` (`gw.lab.internal`) and `fabric_dns_forward` (`kubernetes.io`), both against `dns_lb_ip` | `internet` | `probe_success`, `probe_duration_seconds` with `probe_type="fabric_dns"`, `query` = `local` / `forward` | DNS lookups passing, slowest lookup, lookup time graph |
+
+- **DNS is checked from the cluster, not from the switches:** the read-only `monitor` user cannot run
+  `ping` or `bash` over eAPI. Per switch, the dashboard shows only the configured name server.
+- **Expected addresses are written into the panel queries:** NTP `192.168.122.65`, DNS
+  `192.168.122.64` (vrf `mgmt`), and `fabric_dns_local` expects the gateway to resolve to
+  `192.168.122.1` (pattern in `templates/blackbox-exporter-values.yaml.j2`). Change them with the services.
+- **Last NTP reply:** switches settle at a 1024 s poll interval, so values around that are normal.
+- **Forwarded lookups failing** while local ones pass points to the cluster's internet access.
+- The Internet Endpoints queries filter on `region!=""` to keep the DNS probes out of that dashboard.
+- No alert rules; these are panels only.
+- Deploy (switches first, from `arista/`, then from `kubernetes/`):
+  ```
+  ansible-playbook site.yml --tags telemetry
+  ansible-playbook site.yml --tags bgp,internet,gnmi
+  ```
+  `gnmi` ships the dashboard JSON. `bgp` and `internet` run `helm repo update`, so they need
+  internet access from the first master.
 
 ### Internet endpoint monitoring
 

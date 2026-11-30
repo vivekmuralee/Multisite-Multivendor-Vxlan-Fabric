@@ -45,6 +45,55 @@ configuration:
               ipv4_unicast: '{.address-family.ipv4-unicast.rx-prefix}'
               l2vpn_evpn: '{.address-family.l2vpn-evpn.rx-prefix}'
 {% endfor %}
+{# NVUE REST API: NTP peers (operational), plus whether the fabric NTP / DNS server is configured #}
+{% for m in [{'name': 'cumulus_ntp', 'help': 'ntp'}, {'name': 'cumulus_ntp_config', 'help': 'ntpcfg'}, {'name': 'cumulus_dns_config', 'help': 'dnscfg'}] %}
+      {{ m.name }}:
+        http_client_config:
+          tls_config:
+            insecure_skip_verify: true
+          basic_auth:
+            username: {{ nvue_api_user }}
+            password: {{ nvue_api_password }}
+        metrics:
+{% if m.name == 'cumulus_ntp' %}
+          # One entry per NTP peer, as "ntpq" shows it. peer_state "*" is the selected source.
+          - name: cumulus_ntp_peer
+            type: object
+            help: NTP peer of the switch (from NVUE REST API)
+            path: '{.*}'
+            labels:
+              peer_state: '{.peer-state}'
+              refid: '{.refid}'
+            values:
+              info: 1
+              stratum: '{.stratum}'
+              offset_ms: '{.offset}'
+              delay_ms: '{.delay}'
+              jitter_ms: '{.jitter}'
+              reach: '{.reach}'
+              last_reply_seconds: '{.when}'
+{% elif m.name == 'cumulus_ntp_config' %}
+          - name: cumulus_ntp_server
+            type: object
+            help: The fabric NTP server is configured in vrf mgmt
+            # the key contains dots, which jsonpath only accepts escaped
+            path: '{.{{ ntp_lb_ip | replace(".", "\\.") }}}'
+            labels:
+              server: '{{ ntp_lb_ip }}'
+            values:
+              info: 1
+{% else %}
+          - name: cumulus_dns_server
+            type: object
+            help: The fabric DNS server is configured in vrf mgmt
+            # the key contains dots, which jsonpath only accepts escaped
+            path: '{.{{ dns_lb_ip | replace(".", "\\.") }}}'
+            labels:
+              server: '{{ dns_lb_ip }}'
+            values:
+              info: 1
+{% endif %}
+{% endfor %}
       # Arista eAPI (POST /command-api, JSON-RPC). One call returns [show vxlan vni, show vxlan vtep].
       # json-exporter cannot export map keys as labels, so the known VNIs (group_vars arista_l2_vnis /
       # arista_l3_vnis) are addressed by path with the VNI as a static label; a VNI that disappears from
@@ -97,6 +146,55 @@ configuration:
             values:
               info: 1
 
+      # NTP and DNS client state of every Arista switch. One eAPI call returns
+      # [show ntp status, show ntp associations, show ip name-server].
+      eos_netsvc:
+        method: POST
+        headers:
+          Content-Type: application/json
+        body:
+          content: '{"jsonrpc":"2.0","method":"runCmds","id":"1","params":{"version":1,"format":"json","cmds":["show ntp status","show ntp associations","show ip name-server"]}}'
+        http_client_config:
+          tls_config:
+            insecure_skip_verify: true
+          basic_auth:
+            username: {{ gnmi_user }}
+            password: {{ gnmi_password }}
+        metrics:
+          - name: eos_ntp_status
+            type: object
+            help: NTP synchronisation state of the switch
+            path: '{.result[0]}'
+            labels:
+              status: '{.status}'
+              server: '{.server}'
+            values:
+              info: 1
+              stratum: '{.stratum}'
+              max_error_ms: '{.maxEstimatedError}'
+          - name: eos_ntp_peer
+            type: object
+            help: NTP association (condition sys.peer is the selected source)
+            path: '{.result[1].peers.*}'
+            labels:
+              peer: '{.peerIpAddr}'
+              condition: '{.condition}'
+            values:
+              offset_ms: '{.offset}'
+              delay_ms: '{.delay}'
+              jitter_ms: '{.jitter}'
+              stratum: '{.stratumLevel}'
+              last_received_seconds: '{.lastReceived}'
+          - name: eos_dns_server
+            type: object
+            help: Name server configured on the switch
+            path: '{.result[2].nameServerConfigs[*]}'
+            labels:
+              server: '{.ipAddr}'
+              vrf: '{.vrf}'
+            values:
+              info: 1
+
 serviceMonitor:
   enabled: true
   namespace: {{ monitoring_namespace }}
@@ -122,4 +220,22 @@ serviceMonitor:
       module: eos_vxlan
       additionalMetricsRelabels:
         source: {{ t.name }}
+{% endfor %}
+{% for t in gnmi_targets %}
+    - name: {{ t.name }}-netsvc
+      url: https://{{ t.address.split(':')[0] }}/command-api
+      module: eos_netsvc
+      additionalMetricsRelabels:
+        source: {{ t.name }}
+{% endfor %}
+{% for t in bgp_targets %}
+{% for e in [{'suffix': 'ntp', 'module': 'cumulus_ntp', 'path': 'ntp/mgmt/server'},
+             {'suffix': 'ntp-config', 'module': 'cumulus_ntp_config', 'path': 'ntp/mgmt/server?rev=applied'},
+             {'suffix': 'dns-config', 'module': 'cumulus_dns_config', 'path': 'dns/mgmt/server?rev=applied'}] %}
+    - name: {{ t.name }}-{{ e.suffix }}
+      url: https://{{ t.ip }}:8765/nvue_v1/service/{{ e.path }}
+      module: {{ e.module }}
+      additionalMetricsRelabels:
+        target: {{ t.name }}
+{% endfor %}
 {% endfor %}

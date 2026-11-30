@@ -1,5 +1,5 @@
 # prometheus-blackbox-exporter values (rendered by Ansible, tag: internet)
-# ICMP echo from the cluster to public endpoints. allowIcmp adds NET_RAW so the pod can send pings.
+# ICMP echo from the cluster to public endpoints, and DNS lookups against the fabric DNS server. allowIcmp adds NET_RAW so the pod can send pings.
 allowIcmp: true
 config:
   modules:
@@ -9,6 +9,28 @@ config:
       icmp:
         preferred_ip_protocol: ip4
         ip_protocol_fallback: false
+
+    # Fabric DNS (netsvc): one name from the local zone, one forwarded to the internet.
+    fabric_dns_local:
+      prober: dns
+      timeout: 5s
+      dns:
+        preferred_ip_protocol: ip4
+        query_name: gw.{{ dns_domain }}
+        query_type: A
+        valid_rcodes: [NOERROR]
+        validate_answer_rrs:
+          fail_if_none_matches_regexp: ['.*192\.168\.122\.1$']
+    fabric_dns_forward:
+      prober: dns
+      timeout: 5s
+      dns:
+        preferred_ip_protocol: ip4
+        query_name: kubernetes.io
+        query_type: A
+        valid_rcodes: [NOERROR]
+        validate_answer_rrs:
+          fail_if_none_matches_regexp: ['.*\sA\s.*']
 
 serviceMonitor:
   enabled: true
@@ -23,4 +45,12 @@ serviceMonitor:
       additionalMetricsRelabels:
         provider: {{ t.provider }}
         region: {{ t.region }}
+{% endfor %}
+{% for q in ['local', 'forward'] %}
+    - name: fabric-dns-{{ q }}
+      url: {{ dns_lb_ip }}
+      module: fabric_dns_{{ q }}
+      additionalMetricsRelabels:
+        probe_type: fabric_dns
+        query: {{ q }}
 {% endfor %}
