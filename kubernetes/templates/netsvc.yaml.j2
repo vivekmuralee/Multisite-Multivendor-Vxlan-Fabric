@@ -28,7 +28,7 @@ $ORIGIN {{ dns_reverse_zone }}.
 $TTL 300
 @   IN SOA dns.{{ dns_domain }}. hostmaster.{{ dns_domain }}. ( 1 3600 600 604800 300 )
 @   IN NS  dns.{{ dns_domain }}.
-{% for r in all_records if r.ip.startswith(rev_prefix) %}
+{% for r in all_records if r.ip.startswith(rev_prefix) and r.ptr | default(true) %}
 {{ r.ip[rev_prefix | length:] }} IN PTR {{ r.name }}.{{ dns_domain }}.
 {% endfor %}
 {% endset %}
