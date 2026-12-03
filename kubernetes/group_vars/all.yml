@@ -194,6 +194,7 @@ dns_reverse_zone: 122.168.192.in-addr.arpa
 dns_forwarders: [1.1.1.1, 9.9.9.9]
 # Network devices (management addresses). Cluster nodes, kube-api and the LoadBalancer services
 # (grafana, prometheus, alertmanager, tacacs, dns, ntp) are added automatically.
+# ptr: false gives an A record only, for an extra name on an IP that already has its PTR.
 dns_records:
   - { name: gw,             ip: 192.168.122.1 }     # libvirt host / mgmt gateway
   - { name: arista-sp-1,    ip: 192.168.122.24 }
@@ -210,6 +211,9 @@ dns_records:
   - { name: cl-lf-4,        ip: 192.168.122.37 }
   - { name: cl-bl-lf-1,     ip: 192.168.122.38 }
   - { name: cl-bl-lf-2,     ip: 192.168.122.39 }
+  # ubuntu-server VM: study box + single-node Kubespray cluster running Rancher (Traefik on :80/:443).
+  - { name: ubuntu-server,  ip: 192.168.122.100 }
+  - { name: rancher,        ip: 192.168.122.100, ptr: false }
   # Cisco IOS WAN PEs: management IPs not recorded in this repo yet - fill in and re-run --tags netsvc.
   # - { name: pe1,          ip: 192.168.122.x }
   # - { name: pe2,          ip: 192.168.122.y }

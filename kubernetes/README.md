@@ -321,7 +321,11 @@ in namespace `netsvc`. Each is 2 replicas on different nodes behind its own Meta
 
 - **Records:** `dns_records` in `group_vars/all.yml` (gateway + all 14 switches; add the PE routers'
   management IPs there). Cluster nodes, `kube-api`, `grafana`, `prometheus`, `alertmanager`,
-  `tacacs`, `dns` and `ntp` are added automatically. Re-run the tag after editing.
+  `tacacs`, `dns` and `ntp` are added automatically. Re-run the tag after editing. Add `ptr: false`
+  for an extra name on an IP that already has its PTR (e.g. `rancher` on the `ubuntu-server` VM).
+- **Pods:** the play also adds a `lab.internal` forward to .64 in the cluster's own CoreDNS
+  (`kube-system/coredns`, between `# BEGIN/END lab.internal (ansible netsvc)` markers), so pods
+  resolve lab names too, e.g. the Rancher agent reaching `rancher.lab.internal`.
 - **Clients:** only `netsvc_clients` (192.168.122.0/24 and the pod CIDR) get answers from either
   service, so the resolver is not an open recursor.
 - **NTP safety:** chronyd runs with `-x`, so it serves time but never adjusts the node clock (the nodes
@@ -330,7 +334,8 @@ in namespace `netsvc`. Each is 2 replicas on different nodes behind its own Meta
   MetalLB never announces an unsynced server. If the internet drops later, chronyd keeps serving
   its last reference with a growing error estimate. There is no `local stratum` fallback: it could
   win over a real upstream at pod start, and the pod would then serve its own clock at stratum 10.
-- **Checks** (run by the playbook): A, PTR, NXDOMAIN and a forwarded name through .64; both NTP pods
+- **Checks** (run by the playbook): A, PTR, NXDOMAIN and a forwarded name through .64; a lab name
+  from a pod through the cluster DNS; both NTP pods
   synced upstream; an NTP query to .65 from the master (`chronyd -Q`, measures only). By hand:
   ```
   dig @192.168.122.64 arista-lf-1.lab.internal +short

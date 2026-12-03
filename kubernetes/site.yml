@@ -1099,6 +1099,50 @@
       register: dns_check
       until: dns_check.rc == 0
 
+    # The cluster's own CoreDNS (kube-system) forwards everything to the nodes' resolvers, which don't
+    # know dns_domain. Give pods the lab names too (e.g. the Rancher agent reaching rancher.lab.internal).
+    # The block sits between markers so a rerun replaces it; the reload plugin picks it up within ~30s.
+    - name: Read the cluster CoreDNS Corefile
+      ansible.builtin.command: kubectl -n kube-system get configmap coredns -o jsonpath={.data.Corefile}
+      register: cluster_corefile
+      changed_when: false
+
+    - name: Forward {{ dns_domain }} from the cluster CoreDNS to the fabric DNS
+      vars:
+        stub_block: |
+          # BEGIN {{ dns_domain }} (ansible netsvc)
+          {{ dns_domain }}:53 {
+              errors
+              cache 30
+              forward . {{ dns_lb_ip }}
+          }
+          # END {{ dns_domain }} (ansible netsvc)
+        base: "{{ cluster_corefile.stdout | regex_replace('(?s)\\n*# BEGIN ' ~ (dns_domain | regex_escape) ~ ' \\(ansible netsvc\\).*?# END ' ~ (dns_domain | regex_escape) ~ ' \\(ansible netsvc\\)\\n?', '') }}"
+        new_corefile: "{{ base | trim ~ '\n\n' ~ stub_block }}"
+      ansible.builtin.command:
+        argv:
+          - kubectl
+          - -n
+          - kube-system
+          - patch
+          - configmap
+          - coredns
+          - --type=merge
+          - -p
+          - "{{ {'data': {'Corefile': new_corefile}} | to_json }}"
+      when: (cluster_corefile.stdout | trim) != (new_corefile | trim)
+
+    - name: Pods resolve {{ dns_domain }} names through the cluster DNS
+      ansible.builtin.shell: |
+        kubectl delete pod netsvc-dnstest --ignore-not-found --wait >/dev/null
+        kubectl run netsvc-dnstest --rm -i --restart=Never --image=busybox:1.36 --quiet \
+          -- nslookup dns.{{ dns_domain }}
+      register: pod_dns_check
+      changed_when: false
+      retries: 8
+      delay: 10
+      until: pod_dns_check.rc == 0 and dns_lb_ip in pod_dns_check.stdout
+
     # chronyd -Q only measures the offset; it never sets the clock or touches the node's chronyd.
     - name: NTP server answers
       ansible.builtin.command: chronyd -Q -t 20 "server {{ ntp_lb_ip }} iburst maxsamples 1"
