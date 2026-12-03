@@ -418,3 +418,48 @@ nv config apply
 ```
 Cumulus maps priv-lvl 15 to the `tacacs15` account (sudo) and lower levels to `tacacs0`/`tacacs1`.
 
+
+## Rancher (separate VM, manages this cluster)
+
+Rancher runs outside this cluster, on its own single-node Kubernetes on the `ubuntu-server` VM
+(192.168.122.100), and this cluster is imported into it as **`kube-lab`**. That build is not part of
+this repo: it is driven from `~/kubespray-lab/` on the workstation (see the README there).
+
+| Item | Value |
+|---|---|
+| Rancher | 2.15.3, https://rancher.lab.internal (self-signed cert), user `admin` |
+| Its cluster | Kubespray v2.32.0, Kubernetes v1.36.4, single node, pods 10.42.0.0/16, services 10.43.0.0/16 (no overlap with this cluster) |
+| Ingress | Traefik, hostPort 80/443 on the VM; cert-manager issues Rancher's certificate |
+| This cluster in Rancher | imported as `kube-lab`; agents in `cattle-system` (cattle-cluster-agent ×2) and `cattle-fleet-system` (fleet-agent) |
+
+**Name resolution.** Rancher routes on its hostname, so it must be opened as `rancher.lab.internal`,
+not by IP.
+- The fabric DNS serves the name (`rancher` in `dns_records`, `ptr: false`).
+- Pods here resolve it through the `lab.internal` forward the netsvc play adds to the cluster's CoreDNS.
+  The agents need this to reach Rancher.
+- The workstation sends only `*.lab.internal` to the fabric DNS (one-time, needs sudo):
+  ```bash
+  sudo mkdir -p /etc/systemd/resolved.conf.d
+  printf '[Resolve]\nDNS=192.168.122.64\nDomains=~lab.internal\n' | sudo tee /etc/systemd/resolved.conf.d/lab-internal.conf
+  sudo systemctl restart systemd-resolved
+  resolvectl query rancher.lab.internal      # -> 192.168.122.100
+  ```
+
+**Importing (or re-importing) this cluster.** In Rancher: **Cluster Management → Import Existing →
+Generic**, name `kube-lab`, **Create**. Copy the `curl --insecure ... | kubectl apply -f -` command
+from the **Registration** tab (the plain `kubectl apply` form fails because the certificate is
+self-signed). Fetch the manifest on the workstation (the nodes don't resolve `lab.internal`) and
+apply it here:
+```bash
+curl --insecure -sfL https://rancher.lab.internal/v3/import/<token>_<cluster-id>.yaml \
+  | ssh vivekmuralee@192.168.122.91 'sudo kubectl --kubeconfig /etc/kubernetes/admin.conf apply -f -'
+kubectl -n cattle-system get pods -w      # cattle-cluster-agent Running, then kube-lab turns Active
+```
+If the command shows a literal `{token}` and the download returns *cluster not found or invalid
+token*, read the real token from the secret `crt-token-default-token` in the cluster's `c-m-…`
+namespace on the Rancher cluster.
+
+Right after the import, Rancher redeploys `cattle-cluster-agent` with 2 replicas and installs
+`fleet-agent`; both settle within a couple of minutes. The agents only connect out to Rancher on
+443, and Rancher never logs in to this cluster. To remove it, delete `kube-lab` in Cluster
+Management, which also removes the agents (or `kubectl delete ns cattle-system cattle-fleet-system`).

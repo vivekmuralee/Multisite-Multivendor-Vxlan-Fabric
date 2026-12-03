@@ -55,3 +55,7 @@ for the fabric. It is built by [kubernetes/site.yml](kubernetes/site.yml):
 
 The VM definitions (libvirt XML, netplan example) are in [kubernetes/libvirt/](kubernetes/libvirt/).
 See [kubernetes/README.md](kubernetes/README.md) for prerequisites, run steps and rebuild instructions.
+
+The cluster is also managed from Rancher (`kube-lab` at https://rancher.lab.internal), which runs on
+its own single-node Kubespray cluster on the `ubuntu-server` VM. See the Rancher section of
+[kubernetes/README.md](kubernetes/README.md).
