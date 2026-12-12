@@ -120,8 +120,12 @@ they're absent. The `APIServer` CR stays: in v3 mode it only runs `calico-webhoo
 | Prometheus | http://192.168.122.61:9090 | none |
 | Alertmanager | http://192.168.122.62:9093 | none |
 
-Prometheus keeps 15 days / 18 GB on a 20 Gi local-path volume. Grafana ships ~29 dashboards
+Prometheus keeps 30 days / 40 GB (local-path does not enforce the 20 Gi volume request). Grafana ships ~29 dashboards
 (Kubernetes / Compute Resources, Node Exporter, etcd, API server, ...).
+
+**Cluster health dashboard:** "Kubernetes Cluster Health" (`dashboards/kube-cluster-health.json`)
+shows nodes, workloads, pods, services with their ready endpoints, firing alerts and down
+scrape targets on one page. Re-apply it alone with `--tags kubedash`.
 
 **Mimir (removed):** Grafana Mimir is no longer part of the stack. The monitoring play
 uninstalls an old `mimir` Helm release and deletes the `mimir` namespace (and its PVCs)

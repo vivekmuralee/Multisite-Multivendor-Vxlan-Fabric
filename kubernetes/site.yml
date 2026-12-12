@@ -788,6 +788,24 @@
       ansible.builtin.debug:
         var: mon.stdout_lines
 
+    # Tag "kubedash" re-applies only the dashboard, without a Helm upgrade.
+    - name: Copy Grafana dashboard JSON (cluster health)
+      tags: [kubedash]
+      ansible.builtin.copy:
+        src: dashboards/kube-cluster-health.json
+        dest: /root/kube-cluster-health-dashboard.json
+        mode: "0600"
+
+    - name: Grafana dashboard ConfigMap (Kubernetes Cluster Health)
+      tags: [kubedash]
+      ansible.builtin.shell: |
+        kubectl -n {{ monitoring_namespace }} create configmap kube-cluster-health-dashboard \
+          --from-file=kube-cluster-health.json=/root/kube-cluster-health-dashboard.json \
+          --dry-run=client -o yaml \
+        | kubectl label --local -f - grafana_dashboard=1 -o yaml \
+        | kubectl apply -f -
+      changed_when: true
+
 # ------------------------------------------------------------------ 14. SNMP exporter
 - name: SNMP exporter (Cumulus fabric switches -> Prometheus)
   hosts: "{{ groups['k8s_masters'][0] }}"

@@ -47,8 +47,10 @@ kps_chart_version: "93.2.2"
 grafana_lb_ip: 192.168.122.60
 prometheus_lb_ip: 192.168.122.61
 alertmanager_lb_ip: 192.168.122.62
-prometheus_retention: 15d
-prometheus_retention_size: 18GB
+# local-path does not enforce the volume size, so retention_size (not prometheus_storage)
+# is the real cap; the data lives on the node's disk.
+prometheus_retention: 30d
+prometheus_retention_size: 40GB
 prometheus_storage: 20Gi
 alertmanager_storage: 2Gi
 grafana_storage: 5Gi
