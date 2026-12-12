@@ -1,2 +1,4 @@
 .venv/
 arista/build/
+.claude/worktrees/
+.claude/settings.local.json
