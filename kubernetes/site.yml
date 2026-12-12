@@ -762,6 +762,23 @@
       register: kps
       changed_when: true
 
+    # Mimir was removed from the stack. Uninstalling the release drops its Grafana
+    # dashboards, ServiceMonitors and rules; deleting the namespace drops its PVCs.
+    # No-op once it is gone.
+    - name: Remove old Grafana Mimir release (if still installed)
+      tags: [mimir-cleanup]
+      ansible.builtin.shell: |
+        if helm status mimir -n mimir >/dev/null 2>&1; then
+          helm uninstall mimir -n mimir --wait --timeout 10m
+          echo CHANGED
+        fi
+        if kubectl get ns mimir >/dev/null 2>&1; then
+          kubectl delete ns mimir --wait --timeout=10m
+          echo CHANGED
+        fi
+      register: mimir_cleanup
+      changed_when: "'CHANGED' in mimir_cleanup.stdout"
+
     - name: Pods
       ansible.builtin.command: kubectl -n {{ monitoring_namespace }} get pods,svc,pvc -o wide
       register: mon
@@ -771,42 +788,7 @@
       ansible.builtin.debug:
         var: mon.stdout_lines
 
-# ------------------------------------------------------------------ 14. Mimir
-- name: Grafana Mimir (long-term metrics, tenant infra)
-  hosts: "{{ groups['k8s_masters'][0] }}"
-  tags: [mimir]
-  environment:
-    KUBECONFIG: /etc/kubernetes/admin.conf
-  vars:
-    mimir_minio_password: "{{ lookup('ansible.builtin.password', playbook_dir + '/artifacts/mimir-minio-password', length=32, chars=['ascii_letters', 'digits']) }}"
-  tasks:
-    - name: Render chart values (contains the MinIO password)
-      ansible.builtin.template:
-        src: templates/mimir-values.yaml.j2
-        dest: /root/mimir-values.yaml
-        mode: "0600"
-      no_log: true
-
-    - name: Helm repo
-      ansible.builtin.shell: |
-        helm repo add grafana https://grafana.github.io/helm-charts --force-update >/dev/null
-        helm repo update grafana >/dev/null
-      changed_when: false
-
-    - name: helm upgrade --install mimir
-      ansible.builtin.command: >
-        helm upgrade --install mimir grafana/mimir-distributed
-        --namespace {{ mimir_namespace }} --create-namespace
-        --version {{ mimir_chart_version }}
-        --values /root/mimir-values.yaml
-        --wait --timeout 20m
-      changed_when: true
-
-    - name: Mimir gateway ready
-      ansible.builtin.command: kubectl -n {{ mimir_namespace }} run mimir-ready --rm -i --restart=Never --image=curlimages/curl:8.11.1 -- -fsS {{ mimir_gateway }}/ready
-      changed_when: false
-
-# ------------------------------------------------------------------ 15. SNMP exporter
+# ------------------------------------------------------------------ 14. SNMP exporter
 - name: SNMP exporter (Cumulus fabric switches -> Prometheus)
   hosts: "{{ groups['k8s_masters'][0] }}"
   tags: [snmp]
@@ -852,7 +834,7 @@
         | kubectl apply -f -
       changed_when: true
 
-# ------------------------------------------------------------------ 16. BGP session exporter
+# ------------------------------------------------------------------ 15. BGP session exporter
 - name: JSON exporter (Cumulus NVUE REST API -> BGP session metrics)
   hosts: "{{ groups['k8s_masters'][0] }}"
   tags: [bgp]
@@ -893,7 +875,7 @@
         kubectl -n {{ monitoring_namespace }} rollout status deployment/bgp-prometheus-json-exporter --timeout=3m
       changed_when: false
 
-# ------------------------------------------------------------------ 16b. Internet endpoint probes
+# ------------------------------------------------------------------ 15b. Internet endpoint probes
 - name: Blackbox exporter (ICMP reachability / latency to public endpoints)
   hosts: "{{ groups['k8s_masters'][0] }}"
   tags: [internet]
@@ -936,7 +918,7 @@
         | kubectl apply -f -
       changed_when: true
 
-# ------------------------------------------------------------------ 17. gnmic (Arista gNMI telemetry)
+# ------------------------------------------------------------------ 16. gnmic (Arista gNMI telemetry)
 - name: gnmic (Arista fabric gNMI -> Prometheus)
   hosts: "{{ groups['k8s_masters'][0] }}"
   tags: [gnmi]

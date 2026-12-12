@@ -19,19 +19,10 @@ grafana:
     annotations:
       metallb.io/loadBalancerIPs: {{ grafana_lb_ip }}
   defaultDashboardsTimezone: browser
-  # Long-term metrics: Mimir tenant "{{ mimir_tenant }}" (tenant header sent by Grafana).
-  additionalDataSources:
+  # Mimir was removed; without this Grafana keeps the old data source in its database.
+  deleteDatasources:
     - name: Mimir (infra)
-      uid: mimir-infra
-      type: prometheus
-      access: proxy
-      url: {{ mimir_gateway }}/prometheus
-      jsonData:
-        prometheusType: Mimir
-        timeInterval: 30s
-        httpHeaderName1: X-Scope-OrgID
-      secureJsonData:
-        httpHeaderValue1: {{ mimir_tenant }}
+      orgId: 1
 
 prometheus:
   service:
@@ -42,14 +33,6 @@ prometheus:
     retention: {{ prometheus_retention }}
     externalLabels:
       cluster: {{ k8s_cluster_label }}
-    # Ship every sample to Mimir (tenant "{{ mimir_tenant }}") for long-term storage.
-    remoteWrite:
-      - url: {{ mimir_gateway }}/api/v1/push
-        headers:
-          X-Scope-OrgID: {{ mimir_tenant }}
-        queueConfig:
-          maxSamplesPerSend: 2000
-          capacity: 10000
     retentionSize: {{ prometheus_retention_size }}
     # Pick up ServiceMonitors/PodMonitors/rules from any namespace,
     # not just ones labelled for this Helm release (so your apps get scraped).

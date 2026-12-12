@@ -53,20 +53,10 @@ prometheus_storage: 20Gi
 alertmanager_storage: 2Gi
 grafana_storage: 5Gi
 
-# Grafana Mimir: long-term metrics store. Prometheus remote_writes everything to
-# tenant "infra"; Grafana gets a "Mimir (infra)" data source.
-mimir_namespace: mimir
-mimir_chart_version: "6.2.2"          # Mimir 3.2.3
-mimir_tenant: infra
-mimir_retention: 30d
-mimir_minio_storage: 25Gi
-mimir_kafka_storage: 10Gi
-mimir_ingester_storage: 10Gi
-mimir_gateway: "http://mimir-gateway.{{ mimir_namespace }}.svc.cluster.local"
 k8s_cluster_label: kube-lab
 
 # SNMP exporter: polls the Cumulus fabric switches (SNMPv2c, read-only) and exposes
-# the results to Prometheus (and, via remote_write, Mimir). The community string must
+# the results to Prometheus. The community string must
 # match cumulus/group_vars/all/vars.yml (snmp_community); the switches only answer
 # sources inside snmp_allowed_prefix (pods leave the node via SNAT, so node IPs match).
 snmp_exporter_chart_version: "9.21.1"     # app v0.31.0
