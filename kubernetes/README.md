@@ -23,6 +23,7 @@ To resize a worker: `kubectl drain`, `virsh shutdown`, `virsh setmaxmem/setmem <
 | Monitoring | kube-prometheus-stack 93.2.2 (Prometheus, Alertmanager, Grafana 13) |
 | LoadBalancer IPs | MetalLB v0.16.2, L2 mode, pool `lab-pool` 192.168.122.50-79 |
 | Ingress | Traefik v3.8.1 (chart 43.2.0), default IngressClass `traefik`, 192.168.122.66 |
+| TLS | cert-manager v1.21.3, private root CA, ClusterIssuer `lab-ca`, wildcard `*.apps.lab.internal` |
 
 ## Prerequisites
 - SSH key login as `vivekmuralee` on every node, with passwordless sudo.
@@ -62,7 +63,7 @@ The playbook's first play then gives each clone a unique machine-id and SSH host
 ## Run
 ```
 make run VENDOR=kubernetes                      # everything
-make run VENDOR=kubernetes ARGS="--tags prep"   # identity|prep|kubevip|init|join|cni|metallb|kubelet|metrics|disk|cpmetrics|storage|monitoring|snmp|bgp|gnmi|internet|tacacs|netsvc|ingress
+make run VENDOR=kubernetes ARGS="--tags prep"   # identity|prep|kubevip|init|join|cni|metallb|kubelet|metrics|disk|cpmetrics|storage|monitoring|snmp|bgp|gnmi|internet|tacacs|netsvc|ingress|certs
 ```
 The first play regenerates `/etc/machine-id` and SSH host keys once (the VMs are clones)
 and reboots each node; a marker in `/etc/k8s-node-identity-regenerated` prevents repeats.
@@ -104,16 +105,50 @@ real client IP. It is the cluster's **default IngressClass**, so an Ingress with
   kubectl create ingress myapp --rule="myapp.apps.lab.internal/*=myapp:80"
   curl http://myapp.apps.lab.internal/      # use 192.168.122.64 as resolver, or --resolve
   ```
-- **TLS:** port 443 serves Traefik's self-signed default certificate until an Ingress names
-  its own TLS secret (no cert-manager yet).
+- **TLS:** port 443 serves a wildcard certificate from the lab CA (see "TLS" below), so
+  every Ingress also works over HTTPS without any TLS settings of its own.
 - **TCP (e.g. git over SSH):** Traefik's `IngressRouteTCP` CRD is enabled; a TCP route needs
   an extra entry point/port added in `templates/traefik-values.yaml.j2`.
 - **Gateway API:** off, because the cluster has no Gateway API CRDs. Install them and set
   `providers.kubernetesGateway.enabled: true` to use `Gateway`/`HTTPRoute` instead.
-- **Dashboard:** http://traefik.lab.internal/dashboard/ (read-only, no auth, lab network only).
+- **Dashboard:** http(s)://traefik.lab.internal/dashboard/ (read-only, no auth, lab network only).
 - **Metrics:** ServiceMonitor `traefik` in namespace `traefik`; Prometheus scrapes both pods.
 - **Checks:** the play waits for the LB IP, expects 404 on the bare IP (no route) and 200 on
   the dashboard route.
+
+## TLS (cert-manager + private lab CA)
+`--tags certs` installs cert-manager (chart v1.21.3, CRDs kept on uninstall) in namespace
+`cert-manager` and a private CA. Let's Encrypt cannot issue for `lab.internal` (a private
+name nothing on the internet can reach), so the lab signs its own certificates:
+
+| Object | What |
+|---|---|
+| ClusterIssuer `selfsigned-bootstrap` | only signs the root CA |
+| Certificate `cert-manager/lab-root-ca` | root CA "Lab Internal Root CA", ECDSA P-256, 10 years, key kept on renewal |
+| ClusterIssuer **`lab-ca`** | signs app certificates with that root CA |
+| Certificate `traefik/ingress-default` | `*.apps.lab.internal` + `traefik.lab.internal`, 90 days, renewed 30 days before expiry |
+| TLSStore `traefik/default` | makes that wildcard Traefik's default certificate |
+
+- **Trust the CA once:** the play saves the public root certificate to
+  `kubernetes/artifacts/lab-root-ca.crt` (git-ignored). On Ubuntu:
+  `sudo cp kubernetes/artifacts/lab-root-ca.crt /usr/local/share/ca-certificates/ && sudo update-ca-certificates`.
+  Firefox and Chrome keep their own store: import it under Settings > Certificates > Authorities.
+  Then `curl https://<app>.apps.lab.internal/` verifies without `-k`.
+- **Apps under `*.apps.lab.internal`:** nothing to do; HTTPS uses the wildcard automatically.
+- **Own certificate** (another name, or a separate key per app): add the annotation and a TLS secret name,
+  ```
+  kubectl create ingress myapp --rule="myapp.lab.internal/*=myapp:80,tls=myapp-tls" \
+    --annotation cert-manager.io/cluster-issuer=lab-ca
+  ```
+  and cert-manager issues `myapp-tls` (DNS for names outside `*.apps` goes in `dns_records`).
+- **Pods that call these services** need the CA too (e.g. GitLab runners): mount
+  `lab-root-ca.crt` or use the `ca.crt` key of any issued secret.
+- **Metrics:** ServiceMonitor for controller, webhook and cainjector;
+  `certmanager_certificate_expiration_timestamp_seconds` gives each certificate's expiry.
+- **Checks:** the play waits for both certificates to be Ready and fetches
+  `https://traefik.lab.internal/dashboard/` with curl verifying against the CA.
+- The root CA key only exists as Secret `cert-manager/lab-root-ca`. Rebuilding the cluster creates
+  a new CA, which has to be trusted again.
 
 ## Kubelet reservations and serving certs
 Drop-in `/etc/kubernetes/kubelet.conf.d/50-reservations.conf` (enabled via

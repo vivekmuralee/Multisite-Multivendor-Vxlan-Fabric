@@ -1,0 +1,27 @@
+# cert-manager chart values (rendered by Ansible, tag: certs)
+crds:
+  enabled: true
+  # Keep the CRDs (and so every Certificate/Issuer) if the release is ever uninstalled.
+  keep: true
+
+# Prometheus (kube-prometheus-stack watches ServiceMonitors in every namespace).
+prometheus:
+  enabled: true
+  servicemonitor:
+    enabled: true
+    interval: 60s
+
+resources:
+  requests:
+    cpu: 10m
+    memory: 64Mi
+webhook:
+  resources:
+    requests:
+      cpu: 10m
+      memory: 32Mi
+cainjector:
+  resources:
+    requests:
+      cpu: 10m
+      memory: 64Mi

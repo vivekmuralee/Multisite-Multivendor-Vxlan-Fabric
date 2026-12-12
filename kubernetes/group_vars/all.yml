@@ -152,6 +152,17 @@ traefik_lb_ip: 192.168.122.66
 traefik_replicas: 2                   # spread over different workers
 ingress_wildcard: apps
 
+# TLS: cert-manager with a private lab CA (tag: certs). Let's Encrypt cannot issue for a private
+# .internal domain, so a self-signed root CA signs everything (ClusterIssuer "lab-ca"). Traefik's
+# default certificate is a wildcard for *.<ingress_wildcard>.<dns_domain>, so every app behind the
+# ingress gets valid HTTPS once the root CA (artifacts/lab-root-ca.crt) is trusted.
+cert_manager_namespace: cert-manager
+cert_manager_chart_version: "v1.21.3"
+lab_ca_common_name: "Lab Internal Root CA"
+lab_ca_duration: 87600h               # 10 years
+wildcard_cert_duration: 2160h         # 90 days, renewed 30 days before expiry
+wildcard_cert_renew_before: 720h
+
 # TACACS+ AAA server (tac_plus-ng, tag: tacacs). No official image exists, so an init
 # container builds it from a pinned upstream commit on the official Debian image (~1 min),
 # and the server runs as nobody from that build. Clients must be in tacacs_clients and use
