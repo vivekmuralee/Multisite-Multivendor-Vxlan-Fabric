@@ -1316,3 +1316,59 @@
     - name: Show
       ansible.builtin.debug:
         var: cert_state.stdout_lines
+
+# ------------------------------------------------------------------ 19. GitLab CE
+- name: GitLab CE (Omnibus) behind Traefik
+  hosts: "{{ groups['k8s_masters'][0] }}"
+  tags: [gitlab]
+  environment:
+    KUBECONFIG: /etc/kubernetes/admin.conf
+  vars:
+    gitlab_root_password: "{{ lookup('ansible.builtin.password', playbook_dir + '/artifacts/gitlab-root-password', length=24, chars=['ascii_letters', 'digits']) }}"
+  tasks:
+    - name: Render manifests (the Secret contains the root password)
+      ansible.builtin.template:
+        src: templates/gitlab.yaml.j2
+        dest: /root/gitlab.yaml
+        mode: "0600"
+
+    - name: Apply namespace, volumes, deployment, service and routes
+      ansible.builtin.command: kubectl apply -f /root/gitlab.yaml
+      register: gitlab_apply
+      changed_when: "'created' in gitlab_apply.stdout or 'configured' in gitlab_apply.stdout"
+
+    # First boot runs the database migrations and takes several minutes.
+    - name: GitLab rolled out
+      ansible.builtin.command: >
+        kubectl -n {{ gitlab_namespace }} rollout status deploy/gitlab --timeout=15m
+      changed_when: false
+
+    - name: Sign-in page over HTTPS through Traefik (verified against the lab CA)
+      ansible.builtin.command: >
+        curl -sS -o /dev/null -w '%{http_code}' --cacert /root/lab-root-ca.crt
+        --resolve {{ gitlab_host }}:443:{{ traefik_lb_ip }}
+        https://{{ gitlab_host }}/users/sign_in
+      register: gitlab_https
+      changed_when: false
+      retries: 12
+      delay: 10
+      until: gitlab_https.rc == 0 and gitlab_https.stdout == '200'
+
+    - name: Git over SSH answers on the Traefik IP
+      ansible.builtin.shell: timeout 5 bash -c 'head -c 7 < /dev/tcp/{{ traefik_lb_ip }}/22'
+      register: gitlab_ssh
+      changed_when: false
+      retries: 6
+      delay: 5
+      until: gitlab_ssh.stdout == 'SSH-2.0'
+
+    - name: Pods, volumes and routes
+      ansible.builtin.shell: |
+        kubectl -n {{ gitlab_namespace }} get pods,svc,pvc -o wide
+        kubectl -n {{ gitlab_namespace }} get ingressroute,ingressroutetcp
+      register: gitlab_state
+      changed_when: false
+
+    - name: Show
+      ansible.builtin.debug:
+        msg: "{{ gitlab_state.stdout_lines + ['', 'https://' ~ gitlab_host ~ '  user: root  password: kubernetes/artifacts/gitlab-root-password'] }}"

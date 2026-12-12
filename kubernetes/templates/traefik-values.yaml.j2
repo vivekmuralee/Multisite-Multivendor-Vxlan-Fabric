@@ -38,7 +38,15 @@ providers:
   kubernetesGateway:
     enabled: false
 
-# web (80) and websecure (443, Traefik's self-signed default cert until a real one is added).
+# web (80), websecure (443, default certificate from cert-manager, tag: certs) and
+# ssh (22, raw TCP for GitLab's Git over SSH, tag: gitlab).
+ports:
+  ssh:
+    port: 2222
+    exposedPort: 22
+    protocol: TCP
+    expose:
+      default: true
 service:
   annotations:
     metallb.io/loadBalancerIPs: {{ traefik_lb_ip }}

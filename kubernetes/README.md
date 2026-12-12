@@ -24,6 +24,7 @@ To resize a worker: `kubectl drain`, `virsh shutdown`, `virsh setmaxmem/setmem <
 | LoadBalancer IPs | MetalLB v0.16.2, L2 mode, pool `lab-pool` 192.168.122.50-79 |
 | Ingress | Traefik v3.8.1 (chart 43.2.0), default IngressClass `traefik`, 192.168.122.66 |
 | TLS | cert-manager v1.21.3, private root CA, ClusterIssuer `lab-ca`, wildcard `*.apps.lab.internal` |
+| Git | GitLab CE 19.6.3 (Omnibus), https://gitlab.apps.lab.internal, SSH on 192.168.122.66:22 |
 
 ## Prerequisites
 - SSH key login as `vivekmuralee` on every node, with passwordless sudo.
@@ -63,7 +64,7 @@ The playbook's first play then gives each clone a unique machine-id and SSH host
 ## Run
 ```
 make run VENDOR=kubernetes                      # everything
-make run VENDOR=kubernetes ARGS="--tags prep"   # identity|prep|kubevip|init|join|cni|metallb|kubelet|metrics|disk|cpmetrics|storage|monitoring|snmp|bgp|gnmi|internet|tacacs|netsvc|ingress|certs
+make run VENDOR=kubernetes ARGS="--tags prep"   # identity|prep|kubevip|init|join|cni|metallb|kubelet|metrics|disk|cpmetrics|storage|monitoring|snmp|bgp|gnmi|internet|tacacs|netsvc|ingress|certs|gitlab
 ```
 The first play regenerates `/etc/machine-id` and SSH host keys once (the VMs are clones)
 and reboots each node; a marker in `/etc/k8s-node-identity-regenerated` prevents repeats.
@@ -107,8 +108,9 @@ real client IP. It is the cluster's **default IngressClass**, so an Ingress with
   ```
 - **TLS:** port 443 serves a wildcard certificate from the lab CA (see "TLS" below), so
   every Ingress also works over HTTPS without any TLS settings of its own.
-- **TCP (e.g. git over SSH):** Traefik's `IngressRouteTCP` CRD is enabled; a TCP route needs
-  an extra entry point/port added in `templates/traefik-values.yaml.j2`.
+- **TCP:** entry point `ssh` (port 22 on .66, container port 2222) carries GitLab's Git over SSH
+  via an `IngressRouteTCP`. Another TCP service needs its own entry point/port in
+  `templates/traefik-values.yaml.j2`.
 - **Gateway API:** off, because the cluster has no Gateway API CRDs. Install them and set
   `providers.kubernetesGateway.enabled: true` to use `Gateway`/`HTTPRoute` instead.
 - **Dashboard:** http(s)://traefik.lab.internal/dashboard/ (read-only, no auth, lab network only).
@@ -149,6 +151,34 @@ name nothing on the internet can reach), so the lab signs its own certificates:
   `https://traefik.lab.internal/dashboard/` with curl verifying against the CA.
 - The root CA key only exists as Secret `cert-manager/lab-root-ca`. Rebuilding the cluster creates
   a new CA, which has to be trusted again.
+
+## GitLab CE (Omnibus)
+`--tags gitlab` runs GitLab CE (`gitlab/gitlab-ce:19.6.3-ce.0`) as one pod in namespace `gitlab`
+(needs `ingress` and `certs` first).
+
+- **Web:** **https://gitlab.apps.lab.internal** (covered by the `*.apps` DNS wildcard and certificate);
+  http is redirected to https. Traefik terminates TLS and forwards plain HTTP to GitLab's nginx.
+- **Login:** user **`root`**, password in `kubernetes/artifacts/gitlab-root-password` (generated on
+  the first run, git-ignored). It is only applied when the database is first created; change it in
+  the UI afterwards and the file no longer matches.
+- **Git over SSH:** port 22 on the Traefik IP, so clone URLs are
+  `git@gitlab.apps.lab.internal:group/project.git`. Add your key under Preferences > SSH Keys.
+- **Volumes (local-path):** `gitlab-config` 1Gi (`/etc/gitlab`, includes `gitlab-secrets.json`),
+  `gitlab-logs` 5Gi, `gitlab-data` 50Gi (repositories, PostgreSQL, Redis, uploads). Local-path pins
+  the pod to the worker that holds them. Back up config and data together: the data is unreadable
+  without `gitlab-secrets.json`.
+  ```
+  kubectl -n gitlab exec deploy/gitlab -- gitlab-backup create
+  ```
+- **Sizing:** requests 1 CPU / 4Gi, limit 8Gi; 2 Puma workers, Sidekiq concurrency 10. The bundled
+  Prometheus/exporters are off (the cluster has its own), as is the usage ping. Container registry
+  and Pages are not enabled.
+- **Upgrades:** change `gitlab_image` and re-run the tag; the Deployment uses `Recreate` so only one
+  pod touches the volumes. Follow GitLab's upgrade path (no skipping required stops).
+- **Runners** (not deployed): they must trust the lab CA, e.g. register with
+  `--tls-ca-file` pointing at `lab-root-ca.crt`.
+- **Checks:** the play waits for the rollout (first boot runs migrations, ~5-10 min), fetches the
+  sign-in page over HTTPS verifying against the lab CA, and expects an SSH banner on .66:22.
 
 ## Kubelet reservations and serving certs
 Drop-in `/etc/kubernetes/kubelet.conf.d/50-reservations.conf` (enabled via
