@@ -136,7 +136,7 @@ metrics store, with no `remote_write`. It was uninstalled from the lab cluster o
 (release `mimir`, namespace `mimir` and its PVCs, the "Mimir (infra)" data source and the
 "Mimir / ..." dashboards). The monitoring play keeps an idempotent `mimir-cleanup` task so a
 cluster restored from an older state is cleaned up too; it does nothing when Mimir is absent.
-`artifacts/mimir-minio-password` is no longer used and can be deleted.
+The old MinIO password file (`artifacts/mimir-minio-password`) was deleted on 2026-12-12.
 
 **Scraping your own apps:** Prometheus watches ServiceMonitors/PodMonitors/PrometheusRules in
 *every* namespace (no Helm label needed). Expose `/metrics` and add e.g.:
