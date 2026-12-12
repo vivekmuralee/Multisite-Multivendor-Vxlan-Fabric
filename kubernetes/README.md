@@ -134,8 +134,12 @@ scrape targets on one page. Re-apply it alone with `--tags kubedash`.
 **Mimir (removed):** Grafana Mimir is no longer part of the stack; Prometheus is the only
 metrics store, with no `remote_write`. It was uninstalled from the lab cluster on 2026-12-11
 (release `mimir`, namespace `mimir` and its PVCs, the "Mimir (infra)" data source and the
-"Mimir / ..." dashboards). The monitoring play keeps an idempotent `mimir-cleanup` task so a
-cluster restored from an older state is cleaned up too; it does nothing when Mimir is absent.
+"Mimir / ..." dashboards). Its 10 PersistentVolumes had reclaim policy `Retain`, so deleting
+the PVCs left them `Released` with ~33 GB of data still on the workers; on 2026-12-12 they were
+switched to `Delete`, which made local-path-provisioner remove the PVs and their directories.
+The monitoring play keeps an idempotent `mimir-cleanup` task (uninstall, delete namespace,
+reclaim leftover `mimir` PVs, wait until none remain) so a cluster restored from an older
+state is cleaned up too; it does nothing when Mimir is absent.
 The old MinIO password file (`artifacts/mimir-minio-password`) was deleted on 2026-12-12.
 
 **Scraping your own apps:** Prometheus watches ServiceMonitors/PodMonitors/PrometheusRules in
