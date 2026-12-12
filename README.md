@@ -48,6 +48,7 @@ for the fabric. It is built by [kubernetes/site.yml](kubernetes/site.yml):
 | Kubernetes | kubeadm, containerd, HA API behind a kube-vip VIP (192.168.122.90) |
 | CNI | Calico via tigera-operator |
 | LoadBalancer | MetalLB L2, pool 192.168.122.50-79 |
+| Ingress | Traefik, default IngressClass, 192.168.122.66; `*.apps.lab.internal` resolves to it (`--tags ingress`) |
 | Storage | local-path-provisioner (default StorageClass) |
 | Metrics | metrics-server, kube-prometheus-stack (Prometheus .61, Grafana .60, Alertmanager .62) |
 | Fabric telemetry | SNMPv2c exporter (interfaces, CPU, memory; `--tags snmp`) and NVUE REST API exporter (BGP sessions; `--tags bgp`) polling all 8 Cumulus switches, with NTP/DNS client state over the same REST API; gNMI streaming (gnmic, `--tags gnmi`) from all 6 Arista switches, plus eAPI polling for NTP/DNS client state (all 6) and VNI/VTEP state (VTEPs); cluster-side lookups against the fabric DNS (`--tags internet`) |

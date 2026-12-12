@@ -1166,3 +1166,71 @@
     - name: NTP offset of this node against the fabric NTP service
       ansible.builtin.debug:
         msg: "{{ (ntp_check.stderr_lines + ntp_check.stdout_lines) | select('search', 'System clock wrong by') | list }}"
+
+# ------------------------------------------------------------------ 17. Ingress controller (Traefik)
+- name: Traefik ingress controller (default IngressClass, MetalLB IP)
+  hosts: "{{ groups['k8s_masters'][0] }}"
+  tags: [ingress]
+  environment:
+    KUBECONFIG: /etc/kubernetes/admin.conf
+  tasks:
+    - name: Render chart values
+      ansible.builtin.template:
+        src: templates/traefik-values.yaml.j2
+        dest: /root/traefik-values.yaml
+        mode: "0600"
+
+    - name: Helm repo
+      ansible.builtin.shell: |
+        helm repo add traefik https://traefik.github.io/charts --force-update >/dev/null
+        helm repo update traefik >/dev/null
+      changed_when: false
+
+    - name: helm upgrade --install traefik
+      ansible.builtin.command: >
+        helm upgrade --install traefik traefik/traefik
+        --namespace {{ ingress_namespace }} --create-namespace
+        --version {{ traefik_chart_version }}
+        --values /root/traefik-values.yaml
+        --wait --timeout 5m
+      changed_when: true
+
+    - name: LoadBalancer IP assigned
+      ansible.builtin.command: >
+        kubectl -n {{ ingress_namespace }} get svc traefik
+        -o jsonpath={.status.loadBalancer.ingress[0].ip}
+      register: traefik_ip
+      changed_when: false
+      retries: 12
+      delay: 5
+      until: traefik_ip.stdout == traefik_lb_ip | string
+
+    # No route matches a bare IP, so Traefik itself answers 404.
+    - name: Traefik answers on the LoadBalancer IP
+      ansible.builtin.command: curl -s -o /dev/null -w '%{http_code}' http://{{ traefik_lb_ip }}/
+      register: traefik_http
+      changed_when: false
+      retries: 12
+      delay: 5
+      until: traefik_http.stdout == '404'
+
+    - name: Dashboard route works
+      ansible.builtin.command: >
+        curl -s -o /dev/null -w '%{http_code}'
+        -H 'Host: traefik.{{ dns_domain }}' http://{{ traefik_lb_ip }}/dashboard/
+      register: traefik_dash
+      changed_when: false
+      retries: 6
+      delay: 5
+      until: traefik_dash.stdout == '200'
+
+    - name: Pods, service and IngressClass
+      ansible.builtin.shell: |
+        kubectl -n {{ ingress_namespace }} get pods,svc -o wide
+        kubectl get ingressclass
+      register: traefik_state
+      changed_when: false
+
+    - name: Show
+      ansible.builtin.debug:
+        var: traefik_state.stdout_lines

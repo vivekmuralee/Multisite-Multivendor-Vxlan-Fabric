@@ -7,6 +7,8 @@
   {'name': 'tacacs',       'ip': tacacs_lb_ip},
   {'name': 'dns',          'ip': dns_lb_ip},
   {'name': 'ntp',          'ip': ntp_lb_ip},
+  {'name': 'traefik',      'ip': traefik_lb_ip},
+  {'name': '*.' ~ ingress_wildcard, 'ip': traefik_lb_ip, 'ptr': false},
 ] %}
 {% set node_records = [] %}
 {% for h in groups['k8s'] %}

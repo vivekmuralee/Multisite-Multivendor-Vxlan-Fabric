@@ -22,6 +22,7 @@ To resize a worker: `kubectl drain`, `virsh shutdown`, `virsh setmaxmem/setmem <
 | Storage | local-path-provisioner v0.0.37 (default StorageClass, node-local) |
 | Monitoring | kube-prometheus-stack 93.2.2 (Prometheus, Alertmanager, Grafana 13) |
 | LoadBalancer IPs | MetalLB v0.16.2, L2 mode, pool `lab-pool` 192.168.122.50-79 |
+| Ingress | Traefik v3.8.1 (chart 43.2.0), default IngressClass `traefik`, 192.168.122.66 |
 
 ## Prerequisites
 - SSH key login as `vivekmuralee` on every node, with passwordless sudo.
@@ -61,7 +62,7 @@ The playbook's first play then gives each clone a unique machine-id and SSH host
 ## Run
 ```
 make run VENDOR=kubernetes                      # everything
-make run VENDOR=kubernetes ARGS="--tags prep"   # identity|prep|kubevip|init|join|cni|metallb|kubelet|metrics|disk|cpmetrics|storage|monitoring|snmp|bgp|gnmi|internet|tacacs|netsvc
+make run VENDOR=kubernetes ARGS="--tags prep"   # identity|prep|kubevip|init|join|cni|metallb|kubelet|metrics|disk|cpmetrics|storage|monitoring|snmp|bgp|gnmi|internet|tacacs|netsvc|ingress
 ```
 The first play regenerates `/etc/machine-id` and SSH host keys once (the VMs are clones)
 and reboots each node; a marker in `/etc/k8s-node-identity-regenerated` prevents repeats.
@@ -87,6 +88,32 @@ To pin a specific address, add the annotation
 The pool lives on the libvirt NAT network, so these IPs are reachable from this workstation
 (and the VMs) only. To reach them from elsewhere on your LAN you need a route to
 192.168.122.0/24 via this host, or a port-forward / reverse proxy on the host.
+
+## Ingress (Traefik)
+`--tags ingress` installs Traefik (chart 43.2.0, v3.8.1) in namespace `traefik`: 2 replicas
+on different workers (topology spread + PodDisruptionBudget), one MetalLB IP
+**192.168.122.66** for ports 80 and 443, `externalTrafficPolicy: Local` so apps see the
+real client IP. It is the cluster's **default IngressClass**, so an Ingress without
+`ingressClassName` is served by it.
+
+- **DNS:** the fabric DNS (`--tags netsvc`) has `traefik.lab.internal` and a wildcard
+  `*.apps.lab.internal` (`ingress_wildcard`) pointing at .66. A new app needs no DNS change:
+  ```
+  kubectl create deployment myapp --image=nginx:alpine
+  kubectl expose deployment myapp --port 80
+  kubectl create ingress myapp --rule="myapp.apps.lab.internal/*=myapp:80"
+  curl http://myapp.apps.lab.internal/      # use 192.168.122.64 as resolver, or --resolve
+  ```
+- **TLS:** port 443 serves Traefik's self-signed default certificate until an Ingress names
+  its own TLS secret (no cert-manager yet).
+- **TCP (e.g. git over SSH):** Traefik's `IngressRouteTCP` CRD is enabled; a TCP route needs
+  an extra entry point/port added in `templates/traefik-values.yaml.j2`.
+- **Gateway API:** off, because the cluster has no Gateway API CRDs. Install them and set
+  `providers.kubernetesGateway.enabled: true` to use `Gateway`/`HTTPRoute` instead.
+- **Dashboard:** http://traefik.lab.internal/dashboard/ (read-only, no auth, lab network only).
+- **Metrics:** ServiceMonitor `traefik` in namespace `traefik`; Prometheus scrapes both pods.
+- **Checks:** the play waits for the LB IP, expects 404 on the bare IP (no route) and 200 on
+  the dashboard route.
 
 ## Kubelet reservations and serving certs
 Drop-in `/etc/kubernetes/kubelet.conf.d/50-reservations.conf` (enabled via
