@@ -25,7 +25,7 @@ The fabrics are interconnected over an MPLS routing backbone running on Cisco IO
 |---|---|
 | [arista/](arista/) | Arista EOS BGP-EVPN VXLAN fabric (Ansible, vault for secrets) |
 | [cumulus/](cumulus/) | Cumulus Linux BGP-EVPN VXLAN fabric (Ansible roles, NVUE samples, runbook) |
-| [kubernetes/](kubernetes/) | HA kubeadm Kubernetes lab cluster with MetalLB, Prometheus, Grafana and Mimir |
+| [kubernetes/](kubernetes/) | HA kubeadm Kubernetes lab cluster with MetalLB, Prometheus and Grafana |
 | [inventory/](inventory/) | Shared inventory |
 
 ## Getting started
@@ -50,7 +50,6 @@ for the fabric. It is built by [kubernetes/site.yml](kubernetes/site.yml):
 | LoadBalancer | MetalLB L2, pool 192.168.122.50-79 |
 | Storage | local-path-provisioner (default StorageClass) |
 | Metrics | metrics-server, kube-prometheus-stack (Prometheus .61, Grafana .60, Alertmanager .62) |
-| Long-term metrics | Grafana Mimir (tenant `infra`, 30d), fed by Prometheus remote_write |
 | Fabric telemetry | SNMPv2c exporter (interfaces, CPU, memory; `--tags snmp`) and NVUE REST API exporter (BGP sessions; `--tags bgp`) polling all 8 Cumulus switches, with NTP/DNS client state over the same REST API; gNMI streaming (gnmic, `--tags gnmi`) from all 6 Arista switches, plus eAPI polling for NTP/DNS client state (all 6) and VNI/VTEP state (VTEPs); cluster-side lookups against the fabric DNS (`--tags internet`) |
 
 The VM definitions (libvirt XML, netplan example) are in [kubernetes/libvirt/](kubernetes/libvirt/).

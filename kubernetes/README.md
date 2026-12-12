@@ -21,7 +21,6 @@ To resize a worker: `kubectl drain`, `virsh shutdown`, `virsh setmaxmem/setmem <
 | Metrics | metrics-server v0.9.1 (HA, 2 replicas), `kubectl top nodes/pods` |
 | Storage | local-path-provisioner v0.0.37 (default StorageClass, node-local) |
 | Monitoring | kube-prometheus-stack 93.2.2 (Prometheus, Alertmanager, Grafana 13) |
-| Long-term metrics | Grafana Mimir 3.2.3 (chart mimir-distributed 6.2.2), tenant `infra`, 30d |
 | LoadBalancer IPs | MetalLB v0.16.2, L2 mode, pool `lab-pool` 192.168.122.50-79 |
 
 ## Prerequisites
@@ -62,7 +61,7 @@ The playbook's first play then gives each clone a unique machine-id and SSH host
 ## Run
 ```
 make run VENDOR=kubernetes                      # everything
-make run VENDOR=kubernetes ARGS="--tags prep"   # identity|prep|kubevip|init|join|cni|metallb|kubelet|metrics|disk|cpmetrics|storage|monitoring|mimir|snmp|bgp|gnmi|internet|tacacs|netsvc
+make run VENDOR=kubernetes ARGS="--tags prep"   # identity|prep|kubevip|init|join|cni|metallb|kubelet|metrics|disk|cpmetrics|storage|monitoring|snmp|bgp|gnmi|internet|tacacs|netsvc
 ```
 The first play regenerates `/etc/machine-id` and SSH host keys once (the VMs are clones)
 and reboots each node; a marker in `/etc/k8s-node-identity-regenerated` prevents repeats.
@@ -121,8 +120,17 @@ they're absent. The `APIServer` CR stays: in v3 mode it only runs `calico-webhoo
 | Prometheus | http://192.168.122.61:9090 | none |
 | Alertmanager | http://192.168.122.62:9093 | none |
 
-Prometheus keeps 15 days / 18 GB on a 20 Gi local-path volume. Grafana ships ~29 dashboards
+Prometheus keeps 30 days / 40 GB (local-path does not enforce the 20 Gi volume request). Grafana ships ~29 dashboards
 (Kubernetes / Compute Resources, Node Exporter, etcd, API server, ...).
+
+**Cluster health dashboard:** "Kubernetes Cluster Health" (`dashboards/kube-cluster-health.json`)
+shows nodes, workloads, pods, services with their ready endpoints, firing alerts and down
+scrape targets on one page. Re-apply it alone with `--tags kubedash`.
+
+**Mimir (removed):** Grafana Mimir is no longer part of the stack. The monitoring play
+uninstalls an old `mimir` Helm release and deletes the `mimir` namespace (and its PVCs)
+if they still exist, and Grafana drops the "Mimir (infra)" data source. Run just this
+step with `--tags mimir-cleanup`; afterwards `artifacts/mimir-minio-password` can be deleted.
 
 **Scraping your own apps:** Prometheus watches ServiceMonitors/PodMonitors/PrometheusRules in
 *every* namespace (no Helm label needed). Expose `/metrics` and add e.g.:
@@ -145,30 +153,10 @@ If that node is lost, the volume's data is lost and the pod can't reschedule els
 the PVC is deleted. Fine for lab metrics; use replicated storage (e.g. Longhorn) for
 anything you can't lose.
 
-## Long-term metrics (Grafana Mimir)
-Prometheus keeps 15 days locally and `remote_write`s every sample to Mimir under tenant
-**`infra`** (`X-Scope-OrgID: infra`, external label `cluster=kube-lab`). Mimir keeps
-**30 days** (`mimir_retention`) in object storage.
-
-- **Grafana:** data source **"Mimir (infra)"** (uid `mimir-infra`) sits next to "Prometheus".
-  Use it for long time ranges or for anything you want to survive a Prometheus volume loss.
-  The 27 "Mimir / ..." dashboards monitor Mimir itself.
-- **Endpoints (in-cluster only):** push `http://mimir-gateway.mimir.svc/api/v1/push`,
-  query `http://mimir-gateway.mimir.svc/prometheus`. Every request needs `X-Scope-OrgID`;
-  each tenant only sees its own data, so a new team/environment can use its own tenant ID.
-- **Architecture (chart defaults):** Kafka ingest path, 3 zone-aware ingesters and store-gateways
-  (one per worker), MinIO (single instance, 25 Gi local-path) as the S3 bucket store,
-  plus self-monitoring ServiceMonitors, dashboards and alert/recording rules.
-- **Secrets:** MinIO password in `kubernetes/artifacts/mimir-minio-password` (git-ignored);
-  Mimir's config (which contains the S3 keys) is stored as Secret `mimir/mimir-config`.
-- **Caveat:** MinIO and Kafka are single-instance on local-path volumes, so losing that worker
-  loses the long-term history. For real durability point Mimir at external S3/MinIO
-  (`mimir.structuredConfig.common.storage`) and disable the bundled MinIO.
-
 ## SNMP monitoring of the Cumulus fabric
 `--tags snmp` installs prometheus-snmp-exporter (chart 9.21.1) in `monitoring`, with one
 ServiceMonitor per switch (`snmp_targets`, 192.168.122.32-39, module `if_mib`, SNMPv2c).
-Prometheus picks them up and remote_writes to Mimir like everything else.
+Prometheus picks them up automatically.
 
 - The switches must have SNMP enabled first: step "SNMP monitoring" in each
   `cumulus/samples/*_sample_config.txt` (or the `cumulus_underlay` role).
@@ -229,7 +217,7 @@ the switches.
 `--tags gnmi` runs one `gnmic` pod (`ghcr.io/openconfig/gnmic:0.49.1`) in `monitoring`. It holds a
 gNMI `Subscribe` stream (sample, 30s) to each of the 6 Arista switches (`gnmi_targets`,
 192.168.122.24-29:6030, user `monitor`) and serves the result as Prometheus metrics on `:9804`
-(ServiceMonitor `gnmic`, so Prometheus and, via remote_write, Mimir get them too).
+(ServiceMonitor `gnmic`, so Prometheus picks them up).
 
 - **Subscriptions** (in `templates/gnmic.yaml.j2`): `/interfaces/interface/state/{oper-status,admin-status,description,counters}`,
   BGP `.../neighbors/neighbor/state` and `.../afi-safis/afi-safi/state/prefixes` (all VRFs), and
