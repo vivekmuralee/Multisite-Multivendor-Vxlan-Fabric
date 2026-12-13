@@ -163,6 +163,16 @@ lab_ca_duration: 87600h               # 10 years
 wildcard_cert_duration: 2160h         # 90 days, renewed 30 days before expiry
 wildcard_cert_renew_before: 720h
 
+# GitLab CE (Omnibus, single pod, tag: gitlab). Web on https://gitlab.<ingress_wildcard>.<dns_domain>
+# through Traefik with the wildcard certificate; Git over SSH on port 22 of the Traefik IP (TCP
+# entry point "ssh"). The root password is generated into kubernetes/artifacts/gitlab-root-password.
+gitlab_namespace: gitlab
+gitlab_image: gitlab/gitlab-ce:19.6.3-ce.0
+gitlab_host: "gitlab.{{ ingress_wildcard }}.{{ dns_domain }}"
+gitlab_data_size: 50Gi                # repositories, PostgreSQL, uploads
+gitlab_config_size: 1Gi               # /etc/gitlab (gitlab-secrets.json - keep it with the data)
+gitlab_logs_size: 5Gi
+
 # TACACS+ AAA server (tac_plus-ng, tag: tacacs). No official image exists, so an init
 # container builds it from a pinned upstream commit on the official Debian image (~1 min),
 # and the server runs as nobody from that build. Clients must be in tacacs_clients and use
