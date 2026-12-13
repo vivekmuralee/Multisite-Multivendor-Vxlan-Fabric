@@ -764,7 +764,8 @@
 
     # Mimir was removed from the stack. Uninstalling the release drops its Grafana
     # dashboards, ServiceMonitors and rules; deleting the namespace drops its PVCs.
-    # No-op once it is gone.
+    # Its PVs were set to Retain, so their data stays on the workers until the next
+    # task reclaims them. No-op once it is all gone.
     - name: Remove old Grafana Mimir release (if still installed)
       tags: [mimir-cleanup]
       ansible.builtin.shell: |
@@ -778,6 +779,33 @@
         fi
       register: mimir_cleanup
       changed_when: "'CHANGED' in mimir_cleanup.stdout"
+
+    # Switching the Released PVs to Delete makes local-path-provisioner delete each PV
+    # and wipe its directory under /opt/local-path-provisioner on the worker.
+    - name: Reclaim leftover Mimir volumes (deletes their data on the workers)
+      tags: [mimir-cleanup]
+      ansible.builtin.shell: |
+        set -o pipefail
+        kubectl get pv -o jsonpath='{range .items[?(@.spec.claimRef.namespace=="mimir")]}{.metadata.name}{"\n"}{end}' \
+        | while read -r pv; do
+            [ -n "$pv" ] || continue
+            kubectl patch pv "$pv" --type merge -p '{"spec":{"persistentVolumeReclaimPolicy":"Delete"}}' >/dev/null
+            echo "CHANGED $pv"
+          done
+      args:
+        executable: /bin/bash
+      register: mimir_pv_reclaim
+      changed_when: "'CHANGED' in mimir_pv_reclaim.stdout"
+
+    - name: Wait until no Mimir volumes are left
+      ansible.builtin.command: >
+        kubectl get pv -o jsonpath='{range .items[?(@.spec.claimRef.namespace=="mimir")]}{.metadata.name} {end}'
+      register: mimir_pv_left
+      changed_when: false
+      retries: 24
+      delay: 5
+      until: mimir_pv_left.stdout | trim == ''
+      tags: [mimir-cleanup]
 
     - name: Pods
       ansible.builtin.command: kubectl -n {{ monitoring_namespace }} get pods,svc,pvc -o wide

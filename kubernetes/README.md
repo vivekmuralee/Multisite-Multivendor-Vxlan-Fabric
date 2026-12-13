@@ -66,6 +66,8 @@ The playbook's first play then gives each clone a unique machine-id and SSH host
 make run VENDOR=kubernetes                      # everything
 make run VENDOR=kubernetes ARGS="--tags prep"   # identity|prep|kubevip|init|join|cni|metallb|kubelet|metrics|disk|cpmetrics|storage|monitoring|snmp|bgp|gnmi|internet|tacacs|netsvc|ingress|certs|gitlab
 ```
+Sub-steps of `monitoring` that can be run alone: `kubedash` (cluster health dashboard only,
+no Helm upgrade) and `mimir-cleanup` (remove a leftover Mimir install).
 The first play regenerates `/etc/machine-id` and SSH host keys once (the VMs are clones)
 and reboots each node; a marker in `/etc/k8s-node-identity-regenerated` prevents repeats.
 
@@ -214,15 +216,23 @@ they're absent. The `APIServer` CR stays: in v3 mode it only runs `calico-webhoo
 
 Prometheus keeps 30 days / 40 GB (local-path does not enforce the 20 Gi volume request). Grafana ships ~29 dashboards
 (Kubernetes / Compute Resources, Node Exporter, etcd, API server, ...).
+`make run VENDOR=kubernetes ARGS="--tags monitoring"` applies retention, data source and
+dashboard changes (Helm upgrade of `kps`, then the cluster health dashboard ConfigMap).
 
 **Cluster health dashboard:** "Kubernetes Cluster Health" (`dashboards/kube-cluster-health.json`)
 shows nodes, workloads, pods, services with their ready endpoints, firing alerts and down
 scrape targets on one page. Re-apply it alone with `--tags kubedash`.
 
-**Mimir (removed):** Grafana Mimir is no longer part of the stack. The monitoring play
-uninstalls an old `mimir` Helm release and deletes the `mimir` namespace (and its PVCs)
-if they still exist, and Grafana drops the "Mimir (infra)" data source. Run just this
-step with `--tags mimir-cleanup`; afterwards `artifacts/mimir-minio-password` can be deleted.
+**Mimir (removed):** Grafana Mimir is no longer part of the stack; Prometheus is the only
+metrics store, with no `remote_write`. It was uninstalled from the lab cluster on 2026-12-11
+(release `mimir`, namespace `mimir` and its PVCs, the "Mimir (infra)" data source and the
+"Mimir / ..." dashboards). Its 10 PersistentVolumes had reclaim policy `Retain`, so deleting
+the PVCs left them `Released` with ~33 GB of data still on the workers; on 2026-12-12 they were
+switched to `Delete`, which made local-path-provisioner remove the PVs and their directories.
+The monitoring play keeps an idempotent `mimir-cleanup` task (uninstall, delete namespace,
+reclaim leftover `mimir` PVs, wait until none remain) so a cluster restored from an older
+state is cleaned up too; it does nothing when Mimir is absent.
+The old MinIO password file (`artifacts/mimir-minio-password`) was deleted on 2026-12-12.
 
 **Scraping your own apps:** Prometheus watches ServiceMonitors/PodMonitors/PrometheusRules in
 *every* namespace (no Helm label needed). Expose `/metrics` and add e.g.:
