@@ -1,0 +1,72 @@
+# traefik chart values (rendered by Ansible, tag: ingress)
+deployment:
+  replicas: {{ traefik_replicas }}
+
+# One pod per worker, and never take both down at once during drains.
+topologySpreadConstraints:
+  - maxSkew: 1
+    topologyKey: kubernetes.io/hostname
+    whenUnsatisfiable: DoNotSchedule
+    labelSelector:
+      matchLabels:
+        app.kubernetes.io/name: traefik
+podDisruptionBudget:
+  enabled: true
+  maxUnavailable: 1
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    memory: 512Mi
+
+# Default IngressClass: Ingress objects without ingressClassName land here.
+ingressClass:
+  enabled: true
+  isDefaultClass: true
+
+providers:
+  kubernetesIngress:
+    enabled: true
+    # Write the LoadBalancer IP into each Ingress status (kubectl get ingress shows it).
+    publishedService:
+      enabled: true
+  kubernetesCRD:
+    enabled: true
+  # The cluster has no Gateway API CRDs yet; enable this once they are installed.
+  kubernetesGateway:
+    enabled: false
+
+# web (80), websecure (443, default certificate from cert-manager, tag: certs) and
+# ssh (22, raw TCP for GitLab's Git over SSH, tag: gitlab).
+ports:
+  ssh:
+    port: 2222
+    exposedPort: 22
+    protocol: TCP
+    expose:
+      default: true
+service:
+  annotations:
+    metallb.io/loadBalancerIPs: {{ traefik_lb_ip }}
+  spec:
+    # Keep the client source IP (MetalLB announces from a node that runs a Traefik pod).
+    externalTrafficPolicy: Local
+
+# Prometheus (kube-prometheus-stack watches ServiceMonitors in every namespace).
+metrics:
+  prometheus:
+    service:
+      enabled: true
+    serviceMonitor:
+      enabled: true
+      interval: 30s
+
+# Dashboard (read-only) on http(s)://traefik.{{ dns_domain }}/dashboard/ - lab network only, no auth,
+# like Prometheus and Alertmanager. HTTPS uses the default certificate (tag: certs).
+ingressRoute:
+  dashboard:
+    enabled: true
+    matchRule: Host(`traefik.{{ dns_domain }}`) && (PathPrefix(`/dashboard`) || PathPrefix(`/api`))
+    entryPoints: ["web", "websecure"]

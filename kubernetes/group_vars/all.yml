@@ -142,6 +142,37 @@ internet_targets:
   - { name: au-telstra-dns,    address: 139.130.4.5,     provider: Telstra,          region: Australia }
   - { name: au-internode-dns,  address: 192.231.203.132, provider: Internode,        region: Australia }
 
+# Ingress controller: Traefik (tag: ingress). Default IngressClass "traefik" for plain Ingress
+# objects, plus Traefik's own CRDs (IngressRoute, IngressRouteTCP for e.g. git over SSH), all
+# behind one MetalLB IP. DNS (netsvc): traefik.<dns_domain> and *.<ingress_wildcard>.<dns_domain>
+# point at it, so a new app only needs an Ingress for <app>.<ingress_wildcard>.<dns_domain>.
+ingress_namespace: traefik
+traefik_chart_version: "43.2.0"       # Traefik v3.8.1
+traefik_lb_ip: 192.168.122.66
+traefik_replicas: 2                   # spread over different workers
+ingress_wildcard: apps
+
+# TLS: cert-manager with a private lab CA (tag: certs). Let's Encrypt cannot issue for a private
+# .internal domain, so a self-signed root CA signs everything (ClusterIssuer "lab-ca"). Traefik's
+# default certificate is a wildcard for *.<ingress_wildcard>.<dns_domain>, so every app behind the
+# ingress gets valid HTTPS once the root CA (artifacts/lab-root-ca.crt) is trusted.
+cert_manager_namespace: cert-manager
+cert_manager_chart_version: "v1.21.3"
+lab_ca_common_name: "Lab Internal Root CA"
+lab_ca_duration: 87600h               # 10 years
+wildcard_cert_duration: 2160h         # 90 days, renewed 30 days before expiry
+wildcard_cert_renew_before: 720h
+
+# GitLab CE (Omnibus, single pod, tag: gitlab). Web on https://gitlab.<ingress_wildcard>.<dns_domain>
+# through Traefik with the wildcard certificate; Git over SSH on port 22 of the Traefik IP (TCP
+# entry point "ssh"). The root password is generated into kubernetes/artifacts/gitlab-root-password.
+gitlab_namespace: gitlab
+gitlab_image: gitlab/gitlab-ce:19.6.3-ce.0
+gitlab_host: "gitlab.{{ ingress_wildcard }}.{{ dns_domain }}"
+gitlab_data_size: 50Gi                # repositories, PostgreSQL, uploads
+gitlab_config_size: 1Gi               # /etc/gitlab (gitlab-secrets.json - keep it with the data)
+gitlab_logs_size: 5Gi
+
 # TACACS+ AAA server (tac_plus-ng, tag: tacacs). No official image exists, so an init
 # container builds it from a pinned upstream commit on the official Debian image (~1 min),
 # and the server runs as nobody from that build. Clients must be in tacacs_clients and use
@@ -185,7 +216,7 @@ dns_domain: lab.internal
 dns_reverse_zone: 122.168.192.in-addr.arpa
 dns_forwarders: [1.1.1.1, 9.9.9.9]
 # Network devices (management addresses). Cluster nodes, kube-api and the LoadBalancer services
-# (grafana, prometheus, alertmanager, tacacs, dns, ntp) are added automatically.
+# (grafana, prometheus, alertmanager, tacacs, dns, ntp, traefik + *.<ingress_wildcard>) are added automatically.
 # ptr: false gives an A record only, for an extra name on an IP that already has its PTR.
 dns_records:
   - { name: gw,             ip: 192.168.122.1 }     # libvirt host / mgmt gateway
