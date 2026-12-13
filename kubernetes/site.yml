@@ -1234,3 +1234,141 @@
     - name: Show
       ansible.builtin.debug:
         var: traefik_state.stdout_lines
+
+# ------------------------------------------------------------------ 18. TLS (cert-manager + lab CA)
+- name: cert-manager, private lab CA and Traefik default certificate
+  hosts: "{{ groups['k8s_masters'][0] }}"
+  tags: [certs]
+  environment:
+    KUBECONFIG: /etc/kubernetes/admin.conf
+  tasks:
+    - name: Render chart values and CA manifests
+      ansible.builtin.template:
+        src: "templates/{{ item }}.j2"
+        dest: "/root/{{ item }}"
+        mode: "0600"
+      loop: [cert-manager-values.yaml, lab-ca.yaml]
+
+    - name: Helm repo
+      ansible.builtin.shell: |
+        helm repo add jetstack https://charts.jetstack.io --force-update >/dev/null
+        helm repo update jetstack >/dev/null
+      changed_when: false
+
+    - name: helm upgrade --install cert-manager
+      ansible.builtin.command: >
+        helm upgrade --install cert-manager jetstack/cert-manager
+        --namespace {{ cert_manager_namespace }} --create-namespace
+        --version {{ cert_manager_chart_version }}
+        --values /root/cert-manager-values.yaml
+        --wait --timeout 5m
+      changed_when: true
+
+    # The webhook can need a few seconds after rollout before it accepts requests.
+    - name: Apply issuers, root CA, wildcard certificate and Traefik TLSStore
+      ansible.builtin.command: kubectl apply -f /root/lab-ca.yaml
+      register: lab_ca_apply
+      changed_when: "'created' in lab_ca_apply.stdout or 'configured' in lab_ca_apply.stdout"
+      retries: 10
+      delay: 6
+      until: lab_ca_apply.rc == 0
+
+    - name: Certificates ready
+      ansible.builtin.command: >
+        kubectl wait --for=condition=Ready --timeout=120s
+        -n {{ item.ns }} certificate/{{ item.name }}
+      loop:
+        - { ns: "{{ cert_manager_namespace }}", name: lab-root-ca }
+        - { ns: "{{ ingress_namespace }}", name: ingress-default }
+      changed_when: false
+
+    - name: Read the root CA certificate (public part only)
+      ansible.builtin.shell: >
+        kubectl -n {{ cert_manager_namespace }} get secret lab-root-ca
+        -o jsonpath='{.data.ca\.crt}' | base64 -d > /root/lab-root-ca.crt
+      changed_when: false
+
+    - name: Save the root CA to kubernetes/artifacts/lab-root-ca.crt (git-ignored)
+      ansible.builtin.fetch:
+        src: /root/lab-root-ca.crt
+        dest: "{{ playbook_dir }}/artifacts/lab-root-ca.crt"
+        flat: true
+
+    # Traefik picks up the TLSStore within seconds; curl verifies the chain against the CA.
+    - name: HTTPS on the ingress is signed by the lab CA
+      ansible.builtin.command: >
+        curl -sS -o /dev/null -w '%{http_code}' --cacert /root/lab-root-ca.crt
+        --resolve traefik.{{ dns_domain }}:443:{{ traefik_lb_ip }}
+        https://traefik.{{ dns_domain }}/dashboard/
+      register: https_check
+      changed_when: false
+      retries: 12
+      delay: 5
+      until: https_check.rc == 0 and https_check.stdout == '200'
+
+    - name: Issuers and certificates
+      ansible.builtin.shell: |
+        kubectl get clusterissuer
+        kubectl get certificate -A
+      register: cert_state
+      changed_when: false
+
+    - name: Show
+      ansible.builtin.debug:
+        var: cert_state.stdout_lines
+
+# ------------------------------------------------------------------ 19. GitLab CE
+- name: GitLab CE (Omnibus) behind Traefik
+  hosts: "{{ groups['k8s_masters'][0] }}"
+  tags: [gitlab]
+  environment:
+    KUBECONFIG: /etc/kubernetes/admin.conf
+  vars:
+    gitlab_root_password: "{{ lookup('ansible.builtin.password', playbook_dir + '/artifacts/gitlab-root-password', length=24, chars=['ascii_letters', 'digits']) }}"
+  tasks:
+    - name: Render manifests (the Secret contains the root password)
+      ansible.builtin.template:
+        src: templates/gitlab.yaml.j2
+        dest: /root/gitlab.yaml
+        mode: "0600"
+
+    - name: Apply namespace, volumes, deployment, service and routes
+      ansible.builtin.command: kubectl apply -f /root/gitlab.yaml
+      register: gitlab_apply
+      changed_when: "'created' in gitlab_apply.stdout or 'configured' in gitlab_apply.stdout"
+
+    # First boot runs the database migrations and takes several minutes.
+    - name: GitLab rolled out
+      ansible.builtin.command: >
+        kubectl -n {{ gitlab_namespace }} rollout status deploy/gitlab --timeout=15m
+      changed_when: false
+
+    - name: Sign-in page over HTTPS through Traefik (verified against the lab CA)
+      ansible.builtin.command: >
+        curl -sS -o /dev/null -w '%{http_code}' --cacert /root/lab-root-ca.crt
+        --resolve {{ gitlab_host }}:443:{{ traefik_lb_ip }}
+        https://{{ gitlab_host }}/users/sign_in
+      register: gitlab_https
+      changed_when: false
+      retries: 12
+      delay: 10
+      until: gitlab_https.rc == 0 and gitlab_https.stdout == '200'
+
+    - name: Git over SSH answers on the Traefik IP
+      ansible.builtin.shell: timeout 5 bash -c 'head -c 7 < /dev/tcp/{{ traefik_lb_ip }}/22'
+      register: gitlab_ssh
+      changed_when: false
+      retries: 6
+      delay: 5
+      until: gitlab_ssh.stdout == 'SSH-2.0'
+
+    - name: Pods, volumes and routes
+      ansible.builtin.shell: |
+        kubectl -n {{ gitlab_namespace }} get pods,svc,pvc -o wide
+        kubectl -n {{ gitlab_namespace }} get ingressroute,ingressroutetcp
+      register: gitlab_state
+      changed_when: false
+
+    - name: Show
+      ansible.builtin.debug:
+        msg: "{{ gitlab_state.stdout_lines + ['', 'https://' ~ gitlab_host ~ '  user: root  password: kubernetes/artifacts/gitlab-root-password'] }}"

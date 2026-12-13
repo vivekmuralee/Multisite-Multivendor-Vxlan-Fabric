@@ -1,0 +1,165 @@
+# GitLab CE Omnibus (rendered by Ansible, tag: gitlab). One pod, three local-path volumes.
+# Traefik terminates TLS (wildcard certificate) and forwards HTTP to GitLab's own nginx on :80.
+{% set omnibus_config %}
+external_url 'https://{{ gitlab_host }}'
+letsencrypt['enable'] = false
+nginx['listen_port'] = 80
+nginx['listen_https'] = false
+nginx['proxy_set_headers'] = { 'X-Forwarded-Proto' => 'https', 'X-Forwarded-Ssl' => 'on' }
+nginx['real_ip_trusted_addresses'] = ['{{ k8s_pod_cidr }}']
+nginx['real_ip_header'] = 'X-Forwarded-For'
+nginx['real_ip_recursive'] = 'on'
+gitlab_rails['gitlab_shell_ssh_port'] = 22
+gitlab_rails['trusted_proxies'] = ['{{ k8s_pod_cidr }}']
+# Lab sizing: fewer Puma workers and Sidekiq threads.
+puma['worker_processes'] = 2
+sidekiq['concurrency'] = 10
+# The cluster already runs Prometheus; skip the bundled monitoring stack.
+prometheus_monitoring['enable'] = false
+gitlab_rails['usage_ping_enabled'] = false
+{% endset %}
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ gitlab_namespace }}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: gitlab-root
+  namespace: {{ gitlab_namespace }}
+type: Opaque
+stringData:
+  password: "{{ gitlab_root_password }}"
+{% for v in [{'name': 'config', 'size': gitlab_config_size}, {'name': 'logs', 'size': gitlab_logs_size}, {'name': 'data', 'size': gitlab_data_size}] %}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: gitlab-{{ v.name }}
+  namespace: {{ gitlab_namespace }}
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: {{ v.size }}
+{% endfor %}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gitlab
+  namespace: {{ gitlab_namespace }}
+  labels: { app: gitlab }
+spec:
+  replicas: 1
+  # One writer on the volumes: stop the old pod before starting a new one.
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app: gitlab }
+  template:
+    metadata:
+      labels: { app: gitlab }
+      annotations:
+        checksum/config: "{{ (omnibus_config ~ gitlab_image) | hash('sha256') }}"
+    spec:
+      containers:
+        - name: gitlab
+          image: {{ gitlab_image }}
+          env:
+            - name: GITLAB_OMNIBUS_CONFIG
+              value: |
+{{ omnibus_config | indent(16, true) }}
+            # Only used when the database is first created.
+            - name: GITLAB_ROOT_PASSWORD
+              valueFrom:
+                secretKeyRef: { name: gitlab-root, key: password }
+          ports:
+            - { name: http, containerPort: 80 }
+            - { name: ssh,  containerPort: 22 }
+          # The health endpoints only answer localhost, so probe from inside the container.
+          startupProbe:
+            exec: { command: ["curl", "-sf", "http://localhost/-/readiness"] }
+            periodSeconds: 10
+            failureThreshold: 90
+          readinessProbe:
+            exec: { command: ["curl", "-sf", "http://localhost/-/readiness"] }
+            periodSeconds: 15
+            timeoutSeconds: 10
+          livenessProbe:
+            exec: { command: ["curl", "-sf", "http://localhost/-/liveness"] }
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 5
+          resources:
+            requests: { cpu: "1", memory: 4Gi }
+            limits: { memory: 8Gi }
+          volumeMounts:
+            - { name: config, mountPath: /etc/gitlab }
+            - { name: logs,   mountPath: /var/log/gitlab }
+            - { name: data,   mountPath: /var/opt/gitlab }
+            - { name: shm,    mountPath: /dev/shm }
+      volumes:
+        - { name: config, persistentVolumeClaim: { claimName: gitlab-config } }
+        - { name: logs,   persistentVolumeClaim: { claimName: gitlab-logs } }
+        - { name: data,   persistentVolumeClaim: { claimName: gitlab-data } }
+        - { name: shm,    emptyDir: { medium: Memory, sizeLimit: 256Mi } }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: gitlab
+  namespace: {{ gitlab_namespace }}
+spec:
+  selector: { app: gitlab }
+  ports:
+    - { name: http, port: 80, targetPort: http }
+    - { name: ssh,  port: 22, targetPort: ssh }
+---
+# HTTPS uses Traefik's default (wildcard) certificate; plain HTTP is redirected.
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: https-redirect
+  namespace: {{ gitlab_namespace }}
+spec:
+  redirectScheme: { scheme: https, permanent: true }
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: gitlab-http
+  namespace: {{ gitlab_namespace }}
+spec:
+  entryPoints: [web]
+  routes:
+    - match: Host(`{{ gitlab_host }}`)
+      kind: Rule
+      middlewares: [{ name: https-redirect }]
+      services: [{ name: gitlab, port: 80 }]
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: gitlab
+  namespace: {{ gitlab_namespace }}
+spec:
+  entryPoints: [websecure]
+  routes:
+    - match: Host(`{{ gitlab_host }}`)
+      kind: Rule
+      services: [{ name: gitlab, port: 80 }]
+  tls: {}
+---
+# Git over SSH: Traefik's "ssh" entry point (port 22 on the Traefik IP) straight to GitLab.
+apiVersion: traefik.io/v1alpha1
+kind: IngressRouteTCP
+metadata:
+  name: gitlab-ssh
+  namespace: {{ gitlab_namespace }}
+spec:
+  entryPoints: [ssh]
+  routes:
+    - match: HostSNI(`*`)
+      services: [{ name: gitlab, port: 22 }]
