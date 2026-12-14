@@ -90,6 +90,7 @@ kubernetes/scripts/cluster-power.sh startup    # masters, wait for API, workers,
 kubernetes/scripts/cluster-power.sh validate   # PASS/FAIL per service; --wait N retries for N seconds
 kubernetes/scripts/cluster-power.sh remediate  # apply safe fixes for what is failing, then validate
 kubernetes/scripts/cluster-power.sh status
+# add --with-ubuntu-server to any of these to include the ubuntu-server VM (Rancher)
 ```
 - `validate` checks VMs, API, nodes, every Deployment/StatefulSet/DaemonSet, pods, certificates,
   then each service at its LoadBalancer IP: DNS (local and forwarded), NTP, TACACS+, GitLab HTTPS
@@ -120,10 +121,18 @@ kubernetes/scripts/cluster-power.sh status
   with recurring issues. Print one with `kubernetes/scripts/cluster-power.sh report [--run N]`.
 - The fabric scrape jobs (switch SNMP, NVUE BGP, gNMI) are shown as INFO, not failures. They stay
   down until the GNS3 lab is running. Run `validate` again afterwards to see them come up.
-- Shutdown refuses to run while an `ansible-playbook` run against the cluster is in progress.
 - GitLab's replica count is saved in the annotation `lab.internal/replicas-before-shutdown`
   and restored on startup. Add other stateful Deployments to `STATEFUL_DEPLOYS` in the script.
-- The script touches only the six kube VMs. `ubuntu-server` (Rancher) is left to `libvirt-guests`.
+- By default the script powers only the six kube VMs. On a host reboot, `libvirt-guests` shuts
+  `ubuntu-server` down (`ON_SHUTDOWN=shutdown`) but does not start it again (`ON_BOOT=ignore`).
+- `--with-ubuntu-server` (or `INCLUDE_UBUNTU_SERVER=1`) adds the `ubuntu-server` VM (Kubespray +
+  Rancher): `startup` starts it first, `shutdown` stops it after the kube VMs, and its checks
+  become required. Without the option its checks still run when the VM is up, as WARN only.
+  They check the VM, SSH, the Kubespray API, node, workloads, pods and certificates (through
+  `~/kubespray-lab/inventory/artifacts/admin.conf`), Rancher `/ping` and `/healthz`, the UI, the
+  TLS certificate (at least 14 days left), that Rancher sees `kube-lab` Ready and Connected,
+  and the standalone Prometheus on :9090. Nothing inside `ubuntu-server` is ever changed.
+- Shutdown refuses to run while any `ansible-playbook` is running (this repo or Kubespray).
 - If a VM does not stop within 240 s, the script stops and tells you. It never uses `virsh destroy`.
 
 ## Exposing an application (MetalLB)

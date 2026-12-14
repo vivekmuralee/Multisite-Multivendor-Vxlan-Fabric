@@ -21,6 +21,29 @@ Script (run from the repository root):
 Always run the script as `CP_ACTOR=agent kubernetes/scripts/cluster-power.sh ...` so its runs
 are recorded as started by you.
 
+### ubuntu-server option
+
+`ubuntu-server` (192.168.122.100) is the user's study VM. It runs a single-node Kubespray
+cluster with Rancher, which manages this cluster as `kube-lab`, and a standalone Prometheus on
+:9090. Add `--with-ubuntu-server` to shutdown/startup/validate/remediate/status **only when the
+user asks to include ubuntu-server** (e.g. "including ubuntu-server", "everything", "Rancher
+too"). If unsure, ask rather than include it.
+- With the option: startup starts ubuntu-server first; shutdown stops it last, after the kube
+  VMs; its checks are required for READY; remediate starts it if it is off.
+- Without the option: ubuntu-server is never powered on or off. If it is running, its checks
+  still run and show as WARN; they never block READY. Mention any WARN lines in your report.
+- Its checks: VM, SSH banner, Kubespray API/node/workloads/pods/certificates (via
+  `~/kubespray-lab/inventory/artifacts/admin.conf`), Rancher /ping + /healthz, Rancher UI, Rancher
+  TLS certificate (>= 14 days left), Rancher sees kube-lab Ready+Connected, Prometheus :9090
+  ready with all targets up.
+- Inside ubuntu-server, diagnosis is read-only (kubectl with that admin.conf get/describe/logs,
+  curl). Do not restart, delete or change anything in the Kubespray cluster, and do not run
+  Kubespray. There is no SSH access. Report the cause and a recommendation and record a finding.
+  The one fix allowed is `virsh start ubuntu-server`, and only when the option is in use.
+- "Rancher -> kube-lab" failing right after a startup usually means the cattle-cluster-agent
+  in this cluster has not reconnected yet. Check `cattle-system` pods here before blaming
+  Rancher.
+
 What it does:
 - shutdown: refuses if an ansible-playbook run against the cluster is in progress; scales the
   stateful apps (GitLab) to 0 and records their replica counts in an annotation; cordons every
@@ -132,7 +155,8 @@ included: `python3 $DB report --run <startup run id> --write`.
    - Deleting PVCs/PVs, namespaces, Deployments/StatefulSets or any Helm release; Helm
      upgrades; editing manifests, ConfigMaps, Secrets or certificates; running
      `ansible-playbook`/`make run`; anything with etcd, kubeadm, or the control-plane static pods.
-   - `virsh destroy`/`shutdown`/`undefine`, or touching ubuntu-server, GNS3 or the host.
+   - `virsh destroy`/`shutdown`/`undefine`; any change inside ubuntu-server; touching GNS3 or
+     the host.
    - Fixing a failure that clearly comes from outside the cluster (e.g. DNS forward failing
      because the workstation has no internet): report it, don't churn pods for it.
 5. Report: what was done, the PASS/FAIL table (condensed), and the verdict.
@@ -166,8 +190,9 @@ answer from the DB with `history`, `open` and read-only `query` (no need to touc
 
 ## Rules
 
-- Touch only kubemaster-1..3 and kubeworker-1..3. Never stop, start or modify `ubuntu-server`
-  (the user's study VM), GNS3, or any other VM or service on the host.
+- Touch only kubemaster-1..3 and kubeworker-1..3, plus ubuntu-server's power state when the user
+  asked for `--with-ubuntu-server`. Never modify anything inside ubuntu-server, and never
+  touch GNS3 or any other VM or service on the host.
 - Never reboot or power off the workstation itself; the user does that.
 - During shutdown, if the script fails, stop and report; do not force anything.
 - During startup/validate, fix only within the allowed list above; anything else is reported.
