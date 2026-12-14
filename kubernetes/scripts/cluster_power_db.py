@@ -124,8 +124,13 @@ def startup_stats(con, rid):
         "total": secs(r[0], r[1]),
         "api": secs(r[0], ev.get("api_ready")), "nodes": secs(r[0], ev.get("nodes_ready")),
         "ready": secs(r[0], ev.get("validation_ready")),
-        "transient": con.execute("SELECT count(*) FROM events WHERE run_id=? AND name='transient'", (rid,)).fetchone()[0],
-        "failures": con.execute("SELECT count(*) FROM failures WHERE run_id=?", (rid,)).fetchone()[0],
+        "transient": con.execute("SELECT count(*) FROM events WHERE run_id=? AND name='transient' "
+                                 "AND coalesce(check_name,'') NOT LIKE 'ubuntu-server:%'", (rid,)).fetchone()[0],
+        "failures": con.execute("SELECT count(*) FROM failures WHERE run_id=? "
+                                "AND check_name NOT LIKE 'ubuntu-server:%'", (rid,)).fetchone()[0],
+        "us_result": (con.execute("SELECT detail FROM events WHERE run_id=? AND name='ubuntu_server_subtask' "
+                                  "ORDER BY id DESC LIMIT 1", (rid,)).fetchone() or ["—"])[0],
+        "us_ready": secs(r[0], ev.get("ubuntu_server_ready")),
         "fixes": con.execute("SELECT count(*) FROM fixes WHERE run_id=?", (rid,)).fetchone()[0],
         "warnings": con.execute("SELECT coalesce(sum(count),0) FROM k8s_warnings WHERE run_id=?", (rid,)).fetchone()[0],
     }
@@ -140,7 +145,9 @@ def report(con, rid, history):
          f"- **Result:** {st['result']}  (started by {st['actor']})",
          f"- **Started:** {st['started']}   **Finished:** {st['ended'] or 'still running'}"
          f"   **Total:** {fmt_s(st['total'])}",
-         f"- **Summary:** {st['transient']} check(s) recovered on their own, {st['failures']} failure(s) left at the end "
+         f"- **ubuntu-server sub-task:** {st['us_result']}"
+         + (f" (ready at +{fmt_s(st['us_ready'])})" if st['us_ready'] is not None else ""),
+         f"- **Summary (kube cluster):** {st['transient']} check(s) recovered on their own, {st['failures']} failure(s) left at the end "
          f"of a phase, {st['fixes']} fix(es) applied, {st['warnings']} Kubernetes warning event(s)", ""]
 
     L += ["## Timeline", ""]
@@ -149,13 +156,33 @@ def report(con, rid, history):
     L += [md_table(["Time", "Since start", "Milestone", "Detail"], rows) if rows else "_no milestones recorded_", ""]
 
     L += ["## Checks that were slow to pass (recovered without a fix)", ""]
-    rows = list(con.execute("SELECT check_name, seconds, detail FROM events WHERE run_id=? AND name='transient' ORDER BY seconds DESC", (rid,)))
+    rows = list(con.execute("SELECT check_name, seconds, detail FROM events WHERE run_id=? AND name='transient' "
+                     "AND coalesce(check_name,'') NOT LIKE 'ubuntu-server:%' ORDER BY seconds DESC", (rid,)))
     L += [md_table(["Check", "Failing for", "Last error while failing"], [(c, fmt_s(int(s or 0)), d) for c, s, d in rows])
           if rows else "_none_", ""]
 
     L += ["## Failures", ""]
-    rows = list(con.execute("SELECT ts, phase, check_name, detail FROM failures WHERE run_id=? ORDER BY id", (rid,)))
+    rows = list(con.execute("SELECT ts, phase, check_name, detail FROM failures WHERE run_id=? "
+                            "AND check_name NOT LIKE 'ubuntu-server:%' ORDER BY id", (rid,)))
     L += [md_table(["Time", "Phase", "Check", "Detail"], [(t[11:19], p, c, d) for t, p, c, d in rows]) if rows else "_none_", ""]
+
+    us_ev = list(con.execute("SELECT ts, name, detail FROM events WHERE run_id=? AND (name LIKE 'ubuntu_server%' "
+                             "OR (name='transient' AND check_name LIKE 'ubuntu-server:%')) ORDER BY id", (rid,)))
+    us_fail = list(con.execute("SELECT ts, phase, check_name, detail FROM failures WHERE run_id=? "
+                               "AND check_name LIKE 'ubuntu-server:%' ORDER BY id", (rid,)))
+    if us_ev or us_fail:
+        L += ["## Sub-task: ubuntu-server (Kubespray + Rancher)", "",
+              f"**Result:** {st['us_result']}. This sub-task does not decide the GNS3 go/no-go.", ""]
+        rows = [(t[11:19], f"+{fmt_s(secs(st['started'], t))}", n, d or "") for t, n, d in us_ev if n != "transient"]
+        if rows:
+            L += [md_table(["Time", "Since start", "Milestone", "Detail"], rows), ""]
+        rows = list(con.execute("SELECT check_name, seconds, detail FROM events WHERE run_id=? AND name='transient' "
+                                "AND check_name LIKE 'ubuntu-server:%' ORDER BY seconds DESC", (rid,)))
+        if rows:
+            L += ["**Slow to pass (recovered without a fix)**", "",
+                  md_table(["Check", "Failing for", "Last error while failing"], [(c, fmt_s(int(x or 0)), d) for c, x, d in rows]), ""]
+        if us_fail:
+            L += ["**Failures**", "", md_table(["Time", "Phase", "Check", "Detail"], [(t[11:19], p, c, d) for t, p, c, d in us_fail]), ""]
 
     L += ["## Fixes applied", ""]
     rows = list(con.execute("SELECT ts, actor, action, reason, outcome FROM fixes WHERE run_id=? ORDER BY id", (rid,)))
@@ -186,9 +213,10 @@ def report(con, rid, history):
     for r in reversed(runs):
         s = startup_stats(con, r)
         rows.append((s["run"], s["started"][:16].replace("T", " "), s["result"], fmt_s(s["total"]), fmt_s(s["api"]),
-                     fmt_s(s["nodes"]), fmt_s(s["ready"]), s["transient"], s["failures"], s["fixes"], s["warnings"]))
+                     fmt_s(s["nodes"]), fmt_s(s["ready"]), s["transient"], s["failures"], s["fixes"], s["warnings"],
+                     (s["us_result"] or "—").split(":")[0] + (f" (+{fmt_s(s['us_ready'])})" if s["us_ready"] is not None else "")))
     L += [md_table(["Run", "Started", "Result", "Total", "API up", "Nodes Ready", "READY", "Slow checks",
-                    "Failures", "Fixes", "K8s warnings"], rows), ""]
+                    "Failures", "Fixes", "K8s warnings", "ubuntu-server"], rows), ""]
 
     if len(runs) > 1:
         ph = ",".join("?" * len(runs))

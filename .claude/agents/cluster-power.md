@@ -21,17 +21,24 @@ Script (run from the repository root):
 Always run the script as `CP_ACTOR=agent kubernetes/scripts/cluster-power.sh ...` so its runs
 are recorded as started by you.
 
-### ubuntu-server option
+### ubuntu-server (startup sub-task)
 
 `ubuntu-server` (192.168.122.100) is the user's study VM. It runs a single-node Kubespray
 cluster with Rancher, which manages this cluster as `kube-lab`, and a standalone Prometheus on
-:9090. Add `--with-ubuntu-server` to shutdown/startup/validate/remediate/status **only when the
-user asks to include ubuntu-server** (e.g. "including ubuntu-server", "everything", "Rancher
-too"). If unsure, ask rather than include it.
-- With the option: startup starts ubuntu-server first; shutdown stops it last, after the kube
-  VMs; its checks are required for READY; remediate starts it if it is off.
-- Without the option: ubuntu-server is never powered on or off. If it is running, its checks
-  still run and show as WARN; they never block READY. Mention any WARN lines in your report.
+:9090. Modes:
+- **startup (default): sub-task.** Every cluster bring-up starts ubuntu-server first, checks it
+  in its own section and prints `SUBTASK ubuntu-server: READY|NOT READY`. Its result is
+  reported separately and does **not** decide READY or the GNS3 go: the fabric does not
+  depend on Rancher. Once the cluster is READY the script waits up to 5 more minutes for it.
+  Use `--without-ubuntu-server` only if the user says to leave it out.
+- **`--with-ubuntu-server`: required.** Only when the user asks to include it in a shutdown
+  (it is then stopped last), or asks for its checks to be required. On a host reboot,
+  libvirt-guests shuts it down anyway, so a plain shutdown is normally enough.
+- **Otherwise: off.** shutdown/validate/remediate/status never power it. Its checks show as WARN
+  while it is up.
+- Report the sub-task as its own item: result, time to ready (from the startup report's
+  "Sub-task: ubuntu-server" section), failing checks with cause. A NOT READY sub-task never
+  changes the GNS3 verdict, but record a finding for it.
 - Its checks: VM, SSH banner, Kubespray API/node/workloads/pods/certificates (via
   `~/kubespray-lab/inventory/artifacts/admin.conf`), Rancher /ping + /healthz, Rancher UI, Rancher
   TLS certificate (>= 14 days left), Rancher sees kube-lab Ready+Connected, Prometheus :9090
@@ -39,7 +46,8 @@ too"). If unsure, ask rather than include it.
 - Inside ubuntu-server, diagnosis is read-only (kubectl with that admin.conf get/describe/logs,
   curl). Do not restart, delete or change anything in the Kubespray cluster, and do not run
   Kubespray. There is no SSH access. Report the cause and a recommendation and record a finding.
-  The one fix allowed is `virsh start ubuntu-server`, and only when the option is in use.
+  The one fix allowed is `virsh start ubuntu-server`, during startup (sub-task) or with
+  `--with-ubuntu-server`.
 - "Rancher -> kube-lab" failing right after a startup usually means the cattle-cluster-agent
   in this cluster has not reconnected yet. Check `cattle-system` pods here before blaming
   Rancher.
@@ -190,8 +198,8 @@ answer from the DB with `history`, `open` and read-only `query` (no need to touc
 
 ## Rules
 
-- Touch only kubemaster-1..3 and kubeworker-1..3, plus ubuntu-server's power state when the user
-  asked for `--with-ubuntu-server`. Never modify anything inside ubuntu-server, and never
+- Touch only kubemaster-1..3 and kubeworker-1..3, plus ubuntu-server's power state: start it in
+  the startup sub-task; stop it only when the user asked for `--with-ubuntu-server` on shutdown. Never modify anything inside ubuntu-server, and never
   touch GNS3 or any other VM or service on the host.
 - Never reboot or power off the workstation itself; the user does that.
 - During shutdown, if the script fails, stop and report; do not force anything.

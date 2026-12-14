@@ -86,11 +86,11 @@ subagent `cluster-power` ([.claude/agents/cluster-power.md](../.claude/agents/cl
 which runs the script, checks the result and reports back.
 ```
 kubernetes/scripts/cluster-power.sh shutdown   # scale GitLab to 0, cordon, stop workers, then masters
-kubernetes/scripts/cluster-power.sh startup    # masters, wait for API, workers, uncordon, restore GitLab, validate
+kubernetes/scripts/cluster-power.sh startup    # ubuntu-server sub-task, masters, API, workers, uncordon, GitLab, validate
 kubernetes/scripts/cluster-power.sh validate   # PASS/FAIL per service; --wait N retries for N seconds
 kubernetes/scripts/cluster-power.sh remediate  # apply safe fixes for what is failing, then validate
 kubernetes/scripts/cluster-power.sh status
-# add --with-ubuntu-server to any of these to include the ubuntu-server VM (Rancher)
+# startup also brings up ubuntu-server (Rancher) as a sub-task; --without-ubuntu-server skips it
 ```
 - `validate` checks VMs, API, nodes, every Deployment/StatefulSet/DaemonSet, pods, certificates,
   then each service at its LoadBalancer IP: DNS (local and forwarded), NTP, TACACS+, GitLab HTTPS
@@ -123,15 +123,20 @@ kubernetes/scripts/cluster-power.sh status
   down until the GNS3 lab is running. Run `validate` again afterwards to see them come up.
 - GitLab's replica count is saved in the annotation `lab.internal/replicas-before-shutdown`
   and restored on startup. Add other stateful Deployments to `STATEFUL_DEPLOYS` in the script.
-- By default the script powers only the six kube VMs. On a host reboot, `libvirt-guests` shuts
-  `ubuntu-server` down (`ON_SHUTDOWN=shutdown`) but does not start it again (`ON_BOOT=ignore`).
-- `--with-ubuntu-server` (or `INCLUDE_UBUNTU_SERVER=1`) adds the `ubuntu-server` VM (Kubespray +
-  Rancher): `startup` starts it first, `shutdown` stops it after the kube VMs, and its checks
-  become required. Without the option its checks still run when the VM is up, as WARN only.
-  They check the VM, SSH, the Kubespray API, node, workloads, pods and certificates (through
+- `ubuntu-server` (Kubespray + Rancher + Prometheus :9090) is a **sub-task of every startup**:
+  started first, checked in its own section (`SUBTASK ubuntu-server: READY|NOT READY`), and
+  reported separately in the startup report and history. It does not decide READY: the GNS3
+  fabric does not depend on Rancher. Once the cluster is READY, startup waits up to
+  `US_EXTRA_WAIT` (300 s) more for it. Skip it with `--without-ubuntu-server`.
+- Shutdown leaves `ubuntu-server` running. On a host reboot, `libvirt-guests` shuts it down
+  (`ON_SHUTDOWN=shutdown`) and does not start it again (`ON_BOOT=ignore`); the startup sub-task
+  does that. `--with-ubuntu-server` (or `INCLUDE_UBUNTU_SERVER=1`) makes shutdown stop it after
+  the kube VMs and makes its checks required for READY.
+- Other commands never power it; while it is up its checks show as WARN. The checks: VM, SSH,
+  the Kubespray API, node, workloads, pods and certificates (through
   `~/kubespray-lab/inventory/artifacts/admin.conf`), Rancher `/ping` and `/healthz`, the UI, the
-  TLS certificate (at least 14 days left), that Rancher sees `kube-lab` Ready and Connected,
-  and the standalone Prometheus on :9090. Nothing inside `ubuntu-server` is ever changed.
+  TLS certificate (at least 14 days left), that Rancher sees `kube-lab` Ready and Connected, and
+  the standalone Prometheus on :9090. Nothing inside `ubuntu-server` is ever changed.
 - Shutdown refuses to run while any `ansible-playbook` is running (this repo or Kubespray).
 - If a VM does not stop within 240 s, the script stops and tells you. It never uses `virsh destroy`.
 
