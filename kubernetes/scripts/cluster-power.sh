@@ -17,10 +17,14 @@
 # Every shutdown/startup/validate/remediate run, failing check and fix is recorded in SQLite
 # (~/.local/state/cluster-power/cluster-power.db); see cluster_power_db.py.
 #
-# Option --with-ubuntu-server (or INCLUDE_UBUNTU_SERVER=1): also power the ubuntu-server VM
-# (Kubespray cluster + Rancher): started first on startup, shut down last on shutdown, and its
-# service checks become required for READY. Without it, ubuntu-server is never powered on or
-# off; its checks still run when it is up but only WARN.
+# ubuntu-server VM (Kubespray cluster + Rancher), three modes:
+#   startup (default)        sub-task: started first, checked in its own section; its result is
+#                            reported separately and does NOT decide READY / the GNS3 go
+#   --with-ubuntu-server     required: started first / shut down last, its checks decide READY
+#   (or INCLUDE_UBUNTU_SERVER=1)
+#   --without-ubuntu-server  off: never powered; on startup the sub-task is skipped
+#   other actions, default   off: never powered; checks run as WARN only while it is up
+# On a host reboot libvirt-guests shuts ubuntu-server down; the startup sub-task brings it back.
 #
 # Only the kubemaster-* / kubeworker-* VMs (and ubuntu-server with the option) are touched.
 # GNS3 and anything else on the host are left alone. Kubelet graceful node shutdown is off on the nodes
@@ -47,13 +51,23 @@ US_IP=192.168.122.100
 US_KUBECONFIG=${US_KUBECONFIG:-$HOME/kubespray-lab/inventory/artifacts/admin.conf}
 RANCHER_URL=https://rancher.lab.internal
 RANCHER_CLUSTER_ID=c-m-mvwvt5w7     # kube-lab in Rancher
-INCLUDE_UBUNTU_SERVER=${INCLUDE_UBUNTU_SERVER:-0}
+US_EXTRA_WAIT=${US_EXTRA_WAIT:-300}  # sub-task: extra wait for ubuntu-server after the cluster is READY
+US_MODE=""
+[[ "${INCLUDE_UBUNTU_SERVER:-0}" == 1 ]] && US_MODE=required
 ARGS=()
 for a in "$@"; do
-  if [[ "$a" == --with-ubuntu-server ]]; then INCLUDE_UBUNTU_SERVER=1; else ARGS+=("$a"); fi
+  case "$a" in
+    --with-ubuntu-server)    US_MODE=required ;;
+    --without-ubuntu-server) US_MODE=off ;;
+    *) ARGS+=("$a") ;;
+  esac
 done
 set -- "${ARGS[@]+"${ARGS[@]}"}"
-us_included() { [[ "$INCLUDE_UBUNTU_SERVER" == 1 ]]; }
+[[ -z "$US_MODE" ]] && { [[ "${1:-}" == startup ]] && US_MODE=subtask || US_MODE=off; }
+us_included() { [[ "$US_MODE" != off ]]; }      # ubuntu-server is powered by this run
+us_required() { [[ "$US_MODE" == required ]]; } # its checks decide READY
+us_subtask()  { [[ "$US_MODE" == subtask ]]; }  # its checks are reported as a separate sub-task
+US_FAILS=(); US_CHECKED=0
 
 if command -v kubectl >/dev/null 2>&1; then KUBECTL=kubectl
 elif [[ -x "$HOME/kubespray-lab/inventory/artifacts/kubectl" ]]; then KUBECTL="$HOME/kubespray-lab/inventory/artifacts/kubectl"
@@ -131,7 +145,7 @@ cmd_status() {
   echo "== VMs"
   for vm in "${MASTERS[@]}" "${WORKERS[@]}"; do printf '  %-14s %s\n' "$vm" "$(vm_state "$vm")"; done
   printf '  %-14s %s  (%s)\n' "$US_VM" "$(vm_state "$US_VM")" \
-    "$(us_included && echo "included" || echo "not included; add --with-ubuntu-server")"
+    "$(us_included && echo "mode: $US_MODE" || echo "not managed by this command; startup brings it up as a sub-task")"
   echo "== Nodes"
   if api_up; then
     k get nodes -o wide | sed 's/^/  /'
@@ -189,8 +203,10 @@ cmd_shutdown() {
 
 cmd_startup() {
   if us_included; then
-    log "powering on $US_VM first (Rancher; validation waits for it)"
-    start_vms "$US_VM"; ev ubuntu_server_started "$US_VM"
+    log "[$US_VM sub-task] powering on $US_VM first (Kubespray + Rancher), mode: $US_MODE"
+    if start_vms "$US_VM"; then ev ubuntu_server_started "$US_VM ($US_MODE)"
+    else log "WARNING: could not start $US_VM; continuing with the kube cluster"
+         ev ubuntu_server_start_failed "virsh start $US_VM failed"; fi
   fi
   log "powering on control plane"
   start_vms "${MASTERS[@]}"; ev masters_started "${MASTERS[*]}"
@@ -244,7 +260,7 @@ info() { printf '  INFO  %-34s %s\n' "$1" "$2"; }
 
 v_vms() {
   local vm bad=() all=("${MASTERS[@]}" "${WORKERS[@]}")
-  us_included && all+=("$US_VM")
+  us_required && all+=("$US_VM")
   for vm in "${all[@]}"; do [[ "$(vm_state "$vm")" == running ]] || bad+=("$vm"); done
   (( ${#bad[@]} == 0 )) && echo "${#all[@]}/${#all[@]} running" || { echo "not running: ${bad[*]}"; return 1; }
 }
@@ -344,8 +360,13 @@ sys.exit(1 if down else 0)'
 # uchk: an ubuntu-server check. Required (FAIL) with --with-ubuntu-server, otherwise WARN only.
 uchk() {
   local name="$US_VM: $1"; shift
-  if us_included; then chk "$name" "$@"; return; fi
+  if us_required; then chk "$name" "$@"; return; fi
   local out
+  if us_subtask; then   # FAIL, but collected separately so it doesn't decide READY
+    if out=$("$@" 2>&1); then printf '  PASS  %-34s %s\n' "$name" "${out%%$'\n'*}"
+    else printf '  FAIL  %-34s %s\n' "$name" "${out%%$'\n'*}"; US_FAILS+=("$name"); FAIL_DETAIL[$name]=$out; fi
+    return
+  fi
   if out=$("$@" 2>&1); then printf '  PASS  %-34s %s\n' "$name" "${out%%$'\n'*}"
   else printf '  WARN  %-34s %s\n' "$name" "${out%%$'\n'*}"; fi
 }
@@ -355,7 +376,11 @@ us_checks() {
     info "$US_VM" "$(vm_state "$US_VM") (not included; add --with-ubuntu-server to manage and require it)"
     return
   fi
-  echo "== $US_VM (Kubespray + Rancher)$(us_included && echo ", required" || echo ", not required: WARN only")"
+  US_CHECKED=1
+  local how="not required: WARN only"
+  us_required && how="required"
+  us_subtask && how="startup sub-task: reported separately, does not decide READY"
+  echo "== $US_VM (Kubespray + Rancher), $how"
   uchk "VM"                  v_vm_running "$US_VM"
   uchk "SSH"                 v_us_ssh
   uchk "Kubespray API"       v_us_api
@@ -372,7 +397,7 @@ us_checks() {
 v_vm_running() { [[ "$(vm_state "$1")" == running ]] && echo running || { echo "$(vm_state "$1")"; return 1; }; }
 
 run_checks() {
-  FAILS=(); FAIL_DETAIL=()
+  FAILS=(); FAIL_DETAIL=(); US_FAILS=()
   echo "== Infrastructure"
   chk "VMs"                        v_vms
   chk "API server"                 v_api
@@ -511,28 +536,51 @@ for p in json.load(sys.stdin)["items"]:
 cmd_validate() {
   local wait=0
   [[ "${1:-}" == "--wait" ]] && wait=${2:-600}
-  local end=$((SECONDS + wait)) c
+  local end=$((SECONDS + wait)) c us_end=""
   local -A first_fail=() last_err=()
   while :; do
     run_checks >/dev/null 2>&1 || true
-    for c in "${FAILS[@]}"; do
+    for c in "${FAILS[@]}" "${US_FAILS[@]}"; do
       [[ -n "${first_fail[$c]:-}" ]] || first_fail[$c]=$SECONDS
       last_err[$c]=${FAIL_DETAIL[$c]}
     done
-    (( ${#FAILS[@]} == 0 )) && break
+    if [[ "$ACTION" == startup ]]; then   # milestones for the startup report, once each
+      (( ${#FAILS[@]} == 0 )) && [[ -z "${EV_KUBE_READY:-}" ]] && { EV_KUBE_READY=1; ev kube_cluster_ready; }
+      us_subtask && (( US_CHECKED && ${#US_FAILS[@]} == 0 )) && [[ -z "${EV_US_READY:-}" ]] \
+        && { EV_US_READY=1; ev ubuntu_server_ready "Kubespray, Rancher, kube-lab connected, Prometheus"; }
+    fi
+    if (( ${#FAILS[@]} == 0 )); then
+      (( ${#US_FAILS[@]} == 0 )) && break
+      # cluster READY; give the ubuntu-server sub-task a bounded extra wait
+      [[ -n "$us_end" ]] || us_end=$(( SECONDS + US_EXTRA_WAIT < end ? SECONDS + US_EXTRA_WAIT : end ))
+      (( SECONDS >= us_end )) && break
+      log "cluster READY; waiting for $US_VM sub-task: ${US_FAILS[*]}; retry in 20s"
+    else
+      (( SECONDS >= end )) && break
+      log "waiting: ${#FAILS[@]} check(s) failing (${FAILS[*]})${US_FAILS[*]:+; $US_VM sub-task: ${#US_FAILS[@]}}; retry in 20s"
+    fi
     (( SECONDS >= end )) && break
-    log "waiting: ${#FAILS[@]} check(s) failing (${FAILS[*]}); retry in 20s"
     sleep 20
   done
   run_checks
   echo
   # checks that failed during the wait but pass now: slow to come up, recovered without a fix
-  local still=" ${FAILS[*]} "
+  local still=" ${FAILS[*]} ${US_FAILS[*]} "
   for c in "${!first_fail[@]}"; do
     [[ "$still" == *" $c "* ]] && continue
     [[ -n "$RUN_ID" ]] && db event --run "$RUN_ID" --name transient --check "$c" \
       --seconds "$((SECONDS - first_fail[$c]))" --detail "${last_err[$c]}"
   done
+  if us_subtask && (( US_CHECKED )); then
+    if (( ${#US_FAILS[@]} == 0 )); then
+      echo "SUBTASK $US_VM: READY - Kubespray cluster, Rancher (managing kube-lab) and Prometheus healthy."
+    else
+      echo "SUBTASK $US_VM: NOT READY - ${#US_FAILS[@]} check(s) failing: ${US_FAILS[*]} (does not block the GNS3 lab)"
+      for c in "${US_FAILS[@]}"; do
+        db failure --run "$RUN_ID" --phase "${VALIDATE_PHASE:-validate} ($US_VM sub-task)" --check "$c" --detail "${FAIL_DETAIL[$c]}"
+      done
+    fi
+  fi
   if (( ${#FAILS[@]} == 0 )); then
     echo "RESULT: READY - cluster and all services healthy. Safe to start the GNS3 lab and project."
   else
@@ -554,7 +602,16 @@ finish_run() {
     n=$(k get events -A --field-selector type=Warning -o json 2>/dev/null | db k8s-warnings --run "$RUN_ID")
     log "captured ${n:-0} Kubernetes warning event(s) from this power-up"
   fi
-  db run-end --run "$RUN_ID" --rc "$1"
+  local detail=""
+  if [[ "$ACTION" == startup ]] && us_subtask; then
+    local res
+    if (( ! US_CHECKED )); then res="NOT_CHECKED"
+    elif (( ${#US_FAILS[@]} == 0 )); then res="READY"
+    else res="NOT_READY: ${US_FAILS[*]}"; fi
+    ev ubuntu_server_subtask "$res"
+    detail="ubuntu-server sub-task: $res"
+  fi
+  db run-end --run "$RUN_ID" --rc "$1" ${detail:+--detail "$detail"}
   if [[ "$ACTION" == startup ]]; then
     local path
     path=$(db report --run "$RUN_ID" --write)
@@ -573,7 +630,7 @@ case "$ACTION" in
     RUN_ID=$(db run-start --action "$ACTION" --actor "${CP_ACTOR:-script}")
     trap 'rc=$?; finish_run "$rc"; exit $rc' EXIT
     [[ -n "$RUN_ID" ]] && log "incident log: run $RUN_ID (kubernetes/scripts/cluster_power_db.py history)"
-    us_included && { ev option "ubuntu-server included"; log "option: $US_VM included"; } ;;
+    us_included && { ev option "ubuntu-server mode: $US_MODE"; log "$US_VM mode: $US_MODE"; } ;;
 esac
 
 case "$ACTION" in
@@ -586,5 +643,5 @@ case "$ACTION" in
   remediate) VALIDATE_PHASE="before remediation"; cmd_validate || true
              FIX_ROUND="manual"; cmd_remediate
              VALIDATE_PHASE="after remediation"; cmd_validate --wait 300 ;;
-  *) echo "usage: $0 {status|shutdown|startup|validate [--wait SECONDS]|remediate|history [--last N]|report [--run ID] [--history N]} [--with-ubuntu-server]" >&2; exit 2 ;;
+  *) echo "usage: $0 {status|shutdown|startup|validate [--wait SECONDS]|remediate|history [--last N]|report [--run ID] [--history N]} [--with-ubuntu-server|--without-ubuntu-server]" >&2; exit 2 ;;
 esac
