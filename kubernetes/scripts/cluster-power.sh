@@ -1,0 +1,488 @@
+#!/usr/bin/env bash
+# Graceful power control for the 6-node kubeadm lab cluster (libvirt VMs on this host).
+#
+#   cluster-power.sh status     VM state, node state, pods that are not healthy
+#   cluster-power.sh shutdown   stop stateful apps, cordon, power off workers, then masters
+#   cluster-power.sh startup    power on masters, wait for the API, workers, uncordon, restore apps,
+#                               then validate (exit 0 only when every service check passes)
+#   cluster-power.sh validate [--wait SECONDS]   service health checks, PASS/FAIL per service
+#   cluster-power.sh remediate  apply the safe fixes below for whatever is failing, then validate
+#                               (startup runs up to 3 remediation rounds by itself)
+#   cluster-power.sh history [--last N]   failures, fixes and findings from the incident DB
+#   cluster-power.sh report [--run ID]    startup summary (timeline, slow checks, failures, fixes,
+#                               k8s warnings, comparison with earlier startups). Written
+#                               automatically after every startup to
+#                               ~/.local/state/cluster-power/reports/ (latest.md = newest)
+#
+# Every shutdown/startup/validate/remediate run, failing check and fix is recorded in SQLite
+# (~/.local/state/cluster-power/cluster-power.db); see cluster_power_db.py.
+#
+# Only the kubemaster-* / kubeworker-* VMs are touched. ubuntu-server, GNS3 and anything
+# else on the host are left alone. Kubelet graceful node shutdown is off on the nodes
+# (shutdownGracePeriod: 0s), so the stateful apps are scaled to 0 here before power-off.
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+export KUBECONFIG="${KUBECONFIG_OVERRIDE:-$SCRIPT_DIR/../artifacts/kubeconfig}"
+export LIBVIRT_DEFAULT_URI="${LIBVIRT_DEFAULT_URI:-qemu:///system}"
+
+MASTERS=(kubemaster-1 kubemaster-2 kubemaster-3)
+WORKERS=(kubeworker-1 kubeworker-2 kubeworker-3)
+# namespace/deployment: scaled to 0 before power-off, restored on startup.
+STATEFUL_DEPLOYS=(gitlab/gitlab)
+ANNOTATION="lab.internal/replicas-before-shutdown"
+VM_SHUTDOWN_TIMEOUT=${VM_SHUTDOWN_TIMEOUT:-240}
+API_TIMEOUT=${API_TIMEOUT:-600}
+NODE_TIMEOUT=${NODE_TIMEOUT:-600}
+VALIDATE_TIMEOUT=${VALIDATE_TIMEOUT:-900}
+
+if command -v kubectl >/dev/null 2>&1; then KUBECTL=kubectl
+elif [[ -x "$HOME/kubespray-lab/inventory/artifacts/kubectl" ]]; then KUBECTL="$HOME/kubespray-lab/inventory/artifacts/kubectl"
+else echo "ERROR: no kubectl found" >&2; exit 1; fi
+k() { "$KUBECTL" --request-timeout=15s "$@"; }
+
+log()  { printf '%s  %s\n' "$(date +%H:%M:%S)" "$*"; }
+
+# Incident database (SQLite, see cluster_power_db.py). Logging never breaks a power operation.
+RUN_ID=""
+db() { python3 -I "$SCRIPT_DIR/cluster_power_db.py" "$@" 2>/dev/null || true; }
+fail() {
+  log "ERROR: $*" >&2
+  [[ -n "$RUN_ID" ]] && db failure --run "$RUN_ID" --phase "${VALIDATE_PHASE:-$ACTION}" --check error --detail "$*"
+  exit 1
+}
+
+# ev NAME [DETAIL]: startup milestone in the incident DB (times are taken by the DB)
+ev() { [[ -n "$RUN_ID" ]] && db event --run "$RUN_ID" --name "$1" --detail "${2:-}"; return 0; }
+
+vm_state() { virsh domstate "$1" 2>/dev/null | head -1; }
+
+api_up() { k get --raw=/readyz >/dev/null 2>&1; }
+
+wait_api() {
+  local end=$((SECONDS + API_TIMEOUT))
+  until api_up; do
+    (( SECONDS > end )) && fail "API at 192.168.122.90:6443 not ready after ${API_TIMEOUT}s"
+    sleep 5
+  done
+  log "API server is ready"
+}
+
+wait_nodes_ready() {
+  local end=$((SECONDS + NODE_TIMEOUT)) notready
+  while :; do
+    notready=$(k get nodes --no-headers 2>/dev/null | awk '$2 !~ /^Ready/ {print $1}' | xargs)
+    [[ -z "$notready" ]] && k get nodes --no-headers >/dev/null 2>&1 && break
+    (( SECONDS > end )) && fail "nodes not Ready after ${NODE_TIMEOUT}s: $notready"
+    sleep 5
+  done
+  log "all nodes Ready"
+}
+
+shutdown_vms() {
+  local vm end pending
+  for vm in "$@"; do
+    if [[ "$(vm_state "$vm")" == "running" ]]; then
+      log "virsh shutdown $vm"; virsh shutdown "$vm" >/dev/null
+    else
+      log "$vm is already $(vm_state "$vm")"
+    fi
+  done
+  end=$((SECONDS + VM_SHUTDOWN_TIMEOUT))
+  while :; do
+    pending=()
+    for vm in "$@"; do [[ "$(vm_state "$vm")" == "shut off" ]] || pending+=("$vm"); done
+    (( ${#pending[@]} == 0 )) && break
+    (( SECONDS > end )) && fail "still running after ${VM_SHUTDOWN_TIMEOUT}s: ${pending[*]} (inspect them; force with: virsh destroy <vm>)"
+    sleep 5
+  done
+  log "shut off: $*"
+}
+
+start_vms() {
+  local vm
+  for vm in "$@"; do
+    if [[ "$(vm_state "$vm")" == "running" ]]; then log "$vm already running"
+    else log "virsh start $vm"; virsh start "$vm" >/dev/null; fi
+  done
+}
+
+cmd_status() {
+  echo "== VMs"
+  for vm in "${MASTERS[@]}" "${WORKERS[@]}"; do printf '  %-14s %s\n' "$vm" "$(vm_state "$vm")"; done
+  echo "== Nodes"
+  if api_up; then
+    k get nodes -o wide | sed 's/^/  /'
+    echo "== Pods not Running/Completed"
+    k get pods -A --no-headers | awk '$4 != "Running" && $4 != "Completed" {print "  "$0}' || true
+    echo "== Stateful apps"
+    for d in "${STATEFUL_DEPLOYS[@]}"; do
+      printf '  %-20s replicas=%s saved=%s\n' "$d" \
+        "$(k -n "${d%/*}" get deploy "${d#*/}" -o jsonpath='{.spec.replicas}' 2>/dev/null)" \
+        "$(k -n "${d%/*}" get deploy "${d#*/}" -o jsonpath="{.metadata.annotations.${ANNOTATION//./\\.}}" 2>/dev/null)"
+    done
+  else
+    echo "  API not reachable"
+  fi
+}
+
+cmd_shutdown() {
+  if pgrep -af 'python[0-9.]* [^ ]*ansible-playbook' | grep -q -i -e kube -e site.yml; then
+    fail "an ansible-playbook run against the cluster is in progress; not shutting down"
+  fi
+  if api_up; then
+    local d ns name rep sel
+    for d in "${STATEFUL_DEPLOYS[@]}"; do
+      ns=${d%/*}; name=${d#*/}
+      rep=$(k -n "$ns" get deploy "$name" -o jsonpath='{.spec.replicas}' 2>/dev/null) || { log "skip $d (not found)"; continue; }
+      if (( rep > 0 )); then
+        k -n "$ns" annotate deploy "$name" --overwrite "$ANNOTATION=$rep" >/dev/null
+        log "scale $d $rep -> 0"
+        k -n "$ns" scale deploy "$name" --replicas=0 >/dev/null
+      fi
+      sel=$(k -n "$ns" get deploy "$name" -o go-template='{{range $k,$v := .spec.selector.matchLabels}}{{$k}}={{$v}},{{end}}' | sed 's/,$//')
+      if k -n "$ns" wait pod -l "$sel" --for=delete --timeout=300s >/dev/null 2>&1; then
+        log "$d stopped"
+      else
+        log "WARNING: $d pods still present after 300s; continuing"
+      fi
+    done
+    log "cordon all nodes"
+    k cordon "${WORKERS[@]}" "${MASTERS[@]}" >/dev/null
+  else
+    log "WARNING: API not reachable; skipping app scale-down and cordon, powering off VMs only"
+  fi
+  log "powering off workers"
+  shutdown_vms "${WORKERS[@]}"
+  log "powering off control plane"
+  shutdown_vms "${MASTERS[@]}"
+  log "cluster is off. Run '$0 startup' after the host is back."
+}
+
+cmd_startup() {
+  log "powering on control plane"
+  start_vms "${MASTERS[@]}"; ev masters_started "${MASTERS[*]}"
+  wait_api; ev api_ready "192.168.122.90:6443 /readyz"
+  log "powering on workers"
+  start_vms "${WORKERS[@]}"; ev workers_started "${WORKERS[*]}"
+  wait_nodes_ready; ev nodes_ready "$(k get nodes --no-headers | wc -l) nodes Ready"
+  log "uncordon all nodes"
+  k uncordon "${MASTERS[@]}" "${WORKERS[@]}" >/dev/null; ev uncordoned
+  local d ns name rep
+  for d in "${STATEFUL_DEPLOYS[@]}"; do
+    ns=${d%/*}; name=${d#*/}
+    rep=$(k -n "$ns" get deploy "$name" -o jsonpath="{.metadata.annotations.${ANNOTATION//./\\.}}" 2>/dev/null || true)
+    [[ -z "$rep" ]] && continue
+    log "scale $d 0 -> $rep"
+    k -n "$ns" scale deploy "$name" --replicas="$rep" >/dev/null
+    k -n "$ns" annotate deploy "$name" "${ANNOTATION}-" >/dev/null
+    ev app_restored "$d replicas 0 -> $rep"
+  done
+  log "startup done; validating services (waits up to ${VALIDATE_TIMEOUT}s for apps such as GitLab)"
+  VALIDATE_PHASE="startup validation"
+  cmd_validate --wait "$VALIDATE_TIMEOUT" && { ev validation_ready "$VALIDATE_PHASE"; return 0; }
+  ev validation_not_ready "$VALIDATE_PHASE: ${FAILS[*]}"
+  local round
+  for round in 1 2 3; do
+    log "=== remediation round $round of 3"
+    FIX_ROUND="round $round"
+    cmd_remediate
+    VALIDATE_PHASE="after remediation round $round"
+    cmd_validate --wait 300 && { ev validation_ready "$VALIDATE_PHASE"; return 0; }
+    ev validation_not_ready "$VALIDATE_PHASE: ${FAILS[*]}"
+  done
+  log "still NOT READY after 3 remediation rounds; needs investigation"
+  return 1
+}
+
+# ---------------------------------------------------------------- validation
+LAB_CA="$SCRIPT_DIR/../artifacts/lab-root-ca.crt"
+# Prometheus jobs that scrape the GNS3 fabric: down until the GNS3 lab is started.
+FABRIC_JOBS_RE='^(bgp-prometheus-json-exporter|snmp-prometheus-snmp-exporter|gnmic-targets|eos.*)$'
+FAILS=()
+declare -A FAIL_DETAIL=()
+
+chk() {  # chk "name" command...  -> PASS/FAIL line, failures collected in FAILS
+  local name=$1; shift
+  local out
+  if out=$("$@" 2>&1); then printf '  PASS  %-34s %s\n' "$name" "${out%%$'\n'*}"
+  else printf '  FAIL  %-34s %s\n' "$name" "${out%%$'\n'*}"; FAILS+=("$name"); FAIL_DETAIL[$name]=$out; fi
+}
+info() { printf '  INFO  %-34s %s\n' "$1" "$2"; }
+
+v_vms() {
+  local vm bad=()
+  for vm in "${MASTERS[@]}" "${WORKERS[@]}"; do [[ "$(vm_state "$vm")" == running ]] || bad+=("$vm"); done
+  (( ${#bad[@]} == 0 )) && echo "6/6 running" || { echo "not running: ${bad[*]}"; return 1; }
+}
+v_api() { k get --raw='/readyz' >/dev/null && echo "readyz ok via 192.168.122.90"; }
+v_nodes() {
+  local bad
+  bad=$(k get nodes --no-headers | awk '$2 != "Ready" {print $1"("$2")"}' | xargs)
+  [[ -z "$bad" ]] && echo "6/6 Ready, schedulable" || { echo "$bad"; return 1; }
+}
+v_workloads() {
+  local bad
+  bad=$( { k get deploy,sts -A --no-headers | awk '{split($3,a,"/"); if (a[1]!=a[2]) print $1"/"$2"("$3")"}'
+           k get ds -A --no-headers | awk '$5 != $3 {print $1"/"$2"("$5"/"$3")"}'; } | xargs)
+  [[ -z "$bad" ]] && echo "all Deployments/StatefulSets/DaemonSets ready" || { echo "$bad"; return 1; }
+}
+v_pods() {
+  local bad
+  bad=$(k get pods -A --no-headers | awk '$4=="Completed" {next} {split($3,a,"/"); if ($4!="Running" || a[1]!=a[2]) print $1"/"$2"("$4" "$3")"}' | xargs)
+  [[ -z "$bad" ]] && echo "all pods Running and ready" || { echo "$bad"; return 1; }
+}
+v_certs() {
+  local bad
+  bad=$(k get certificate -A --no-headers | awk '$3 != "True" {print $1"/"$2}' | xargs)
+  [[ -z "$bad" ]] && echo "all Certificates Ready" || { echo "not ready: $bad"; return 1; }
+}
+v_dns_local() { local a; a=$(dig +short +time=2 +tries=2 @192.168.122.64 gw.lab.internal); [[ "$a" == 192.168.122.1 ]] && echo "gw.lab.internal -> $a" || { echo "got '$a'"; return 1; }; }
+v_dns_fwd()   { local a; a=$(dig +short +time=2 +tries=2 @192.168.122.64 kubernetes.io | head -1); [[ -n "$a" ]] && echo "kubernetes.io -> $a" || { echo "no answer (internet/forwarder?)"; return 1; }; }
+v_ntp() {
+  python3 - <<'EOF'
+import socket
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.settimeout(3)
+s.sendto(b"\x1b" + 47 * b"\0", ("192.168.122.65", 123))
+st = s.recv(48)[1]
+print(f"192.168.122.65 stratum {st}")
+raise SystemExit(0 if 0 < st < 16 else 1)
+EOF
+}
+v_tcp()  { nc -z -w3 "$1" "$2" 2>/dev/null && echo "$1:$2 open" || { echo "$1:$2 closed"; return 1; }; }
+v_http() {  # v_http url expected-code [curl args...]
+  local url=$1 want=$2 code; shift 2
+  code=$(curl -s -o /dev/null -m 10 -w '%{http_code}' "$@" "$url")
+  [[ "$code" == "$want" ]] && echo "HTTP $code" || { echo "HTTP $code (want $want) $url"; return 1; }
+}
+v_gitlab() {
+  v_http https://gitlab.apps.lab.internal/users/sign_in 200 --cacert "$LAB_CA" \
+    --resolve gitlab.apps.lab.internal:443:192.168.122.66
+}
+v_prom_targets() {
+  curl -s -m 10 'http://192.168.122.61:9090/api/v1/targets?state=active' | FABRIC_JOBS_RE="$FABRIC_JOBS_RE" python3 -c '
+import json, os, re, sys
+fab = re.compile(os.environ["FABRIC_JOBS_RE"])
+t = json.load(sys.stdin)["data"]["activeTargets"]
+core = [x for x in t if not fab.match(x["labels"].get("job", ""))]
+down = sorted({x["labels"].get("job") for x in core if x["health"] != "up"})
+fdown = sorted({x["labels"].get("job") for x in t if fab.match(x["labels"].get("job", "")) and x["health"] != "up"})
+up = sum(1 for x in core if x["health"] == "up")
+print(f"{up}/{len(core)} cluster targets up" + (f"; down: {down}" if down else ""))
+print(",".join(fdown), file=open(os.environ.get("FABRIC_OUT", "/dev/null"), "w"))
+sys.exit(1 if down else 0)'
+}
+
+run_checks() {
+  FAILS=(); FAIL_DETAIL=()
+  echo "== Infrastructure"
+  chk "VMs"                        v_vms
+  chk "API server"                 v_api
+  chk "Nodes"                      v_nodes
+  chk "Workloads"                  v_workloads
+  chk "Pods"                       v_pods
+  chk "cert-manager certificates"  v_certs
+  echo "== Application services"
+  chk "DNS local (netsvc/dns)"     v_dns_local
+  chk "DNS forward (internet)"     v_dns_fwd
+  chk "NTP (netsvc/ntp)"           v_ntp
+  chk "TACACS+ (aaa/tacacs)"       v_tcp 192.168.122.63 49
+  chk "GitLab HTTPS via Traefik"   v_gitlab
+  chk "GitLab SSH via Traefik"     v_tcp 192.168.122.66 22
+  chk "Grafana"                    v_http http://192.168.122.60/api/health 200
+  chk "Prometheus"                 v_http http://192.168.122.61:9090/-/ready 200
+  chk "Alertmanager"               v_http http://192.168.122.62:9093/-/ready 200
+  local fab; fab=$(mktemp)
+  FABRIC_OUT=$fab chk "Prometheus scrape targets"  v_prom_targets
+  echo "== Informational"
+  [[ -s $fab && -n "$(tr -d '\n' <"$fab")" ]] \
+    && info "Fabric scrape jobs down" "$(cat "$fab") (expected until the GNS3 lab is up)" \
+    || info "Fabric scrape jobs" "all up"
+  rm -f "$fab"
+  if curl -sk -m 5 -o /dev/null https://rancher.lab.internal/ping 2>/dev/null; then info "Rancher (ubuntu-server)" "reachable"
+  else info "Rancher (ubuntu-server)" "not reachable (separate VM, not required)"; fi
+}
+
+# ---------------------------------------------------------------- remediation
+# Safe, idempotent fixes only. Never deletes PVCs/PVs, never touches etcd, kubeadm,
+# Helm releases or cluster config, never force-kills a VM, never touches ubuntu-server.
+ANSIBLE="$SCRIPT_DIR/../../.venv/bin/ansible"
+STUCK_AGE=${STUCK_AGE:-600}   # seconds a pod must stay not-ready before it counts as stuck
+# validate check name -> workload restarted when the check fails while its pods look fine
+declare -A CHECK_WORKLOAD=(
+  ["DNS local (netsvc/dns)"]="netsvc deploy/dns"
+  ["DNS forward (internet)"]="netsvc deploy/dns"
+  ["NTP (netsvc/ntp)"]="netsvc deploy/ntp"
+  ["TACACS+ (aaa/tacacs)"]="aaa deploy/tacacs"
+  ["GitLab SSH via Traefik"]="traefik deploy/traefik"
+  ["Grafana"]="monitoring deploy/kps-grafana"
+)
+# fix CHECK TARGET ACTION REASON -- command args...   runs the command and records it
+fix() {
+  local check=$1 target=$2 action=$3 reason=$4; shift 5
+  local out rc=0
+  log "FIX: $action ($reason)"
+  out=$("$@" 2>&1) || rc=$?
+  (( rc == 0 )) || log "  failed (rc=$rc): ${out%%$'\n'*}"
+  db fix --run "$RUN_ID" --actor script --check "$check" --target "$target" --action "$action" \
+    --reason "${FIX_ROUND:+[$FIX_ROUND] }$reason" --command "$*" \
+    --outcome "$([[ $rc == 0 ]] && echo ok || echo failed)" --output "$out"
+  return 0
+}
+restart_node_runtime() {
+  cd "$SCRIPT_DIR/.." && "$ANSIBLE" "$1" -b -o -m ansible.builtin.shell \
+    -a "systemctl restart containerd && systemctl restart kubelet"
+}
+restore_replicas() {  # ns name replicas
+  k -n "$1" scale deploy "$2" --replicas="$3" && k -n "$1" annotate deploy "$2" "${ANNOTATION}-"
+}
+
+cmd_remediate() {
+  local vm n d ns name rep
+  # 1. kube VMs that are not running
+  for vm in "${MASTERS[@]}" "${WORKERS[@]}"; do
+    [[ "$(vm_state "$vm")" == running ]] && continue
+    fix VMs "$vm" "start VM $vm" "VM was '$(vm_state "$vm")'" -- virsh start "$vm"
+  done
+  wait_api
+  # 2. NotReady nodes: restart containerd + kubelet on them (repo ansible config)
+  for n in $(k get nodes --no-headers | awk '$2 !~ /^Ready/ {print $1}'); do
+    fix Nodes "$n" "restart containerd and kubelet on $n" "node NotReady" -- restart_node_runtime "$n"
+  done
+  # 3. cordoned nodes
+  for n in $(k get nodes --no-headers | awk '$2 ~ /SchedulingDisabled/ {print $1}'); do
+    fix Nodes "$n" "uncordon $n" "node left cordoned" -- k uncordon "$n"
+  done
+  # 4. stateful apps whose saved replica count was not restored
+  for d in "${STATEFUL_DEPLOYS[@]}"; do
+    ns=${d%/*}; name=${d#*/}
+    rep=$(k -n "$ns" get deploy "$name" -o jsonpath="{.metadata.annotations.${ANNOTATION//./\\.}}" 2>/dev/null || true)
+    [[ -z "$rep" ]] && continue
+    fix Workloads "$d" "scale $d to saved replicas $rep" "replicas not restored after shutdown" -- restore_replicas "$ns" "$name" "$rep"
+  done
+  # 5. stuck pods owned by a controller: delete so they are recreated (no --force)
+  k get pods -A -o json | STUCK_AGE="$STUCK_AGE" python3 -c '
+import json, os, sys, datetime as dt
+now = dt.datetime.now(dt.timezone.utc); age = int(os.environ["STUCK_AGE"])
+bad_reasons = {"CrashLoopBackOff", "Error", "ImagePullBackOff", "ErrImagePull",
+               "CreateContainerError", "CreateContainerConfigError", "ContainerCannotRun"}
+for p in json.load(sys.stdin)["items"]:
+    m, st = p["metadata"], p.get("status", {})
+    if not m.get("ownerReferences") or m.get("deletionTimestamp"): continue
+    phase = st.get("phase")
+    if phase in ("Succeeded",): continue
+    # time since the pod last changed Ready state (pod objects keep their creation time across reboots)
+    rc = next((c for c in st.get("conditions", []) if c["type"] == "Ready"), None)
+    started = dt.datetime.fromisoformat(((rc or {}).get("lastTransitionTime") or m["creationTimestamp"]).replace("Z", "+00:00"))
+    cs = st.get("containerStatuses", []) + st.get("initContainerStatuses", [])
+    reasons = {(c.get("state", {}).get("waiting") or {}).get("reason") for c in cs}
+    why = None
+    if phase == "Failed" or phase == "Unknown": why = phase
+    elif reasons & bad_reasons: why = ",".join(sorted(reasons & bad_reasons))
+    elif (now - started).total_seconds() > age and (phase == "Pending" or
+          (phase == "Running" and cs and not all(c.get("ready") for c in st.get("containerStatuses", [])))):
+        # only restart Running-but-unready pods that have stayed so for a while
+        why = f"{phase} not ready > {age}s"
+    if why: print(m["namespace"], m["name"], why)
+' | while read -r ns name why; do
+    fix Pods "$ns/$name" "delete stuck pod $ns/$name" "$why" -- k -n "$ns" delete pod "$name" --wait=false
+  done
+  # 6. service checks failing while their workload is up: rollout restart the workload
+  local c wl restarted=" " speaker=0
+  for c in "${FAILS[@]}"; do
+    wl=${CHECK_WORKLOAD[$c]:-}
+    if [[ -n "$wl" && "$restarted" != *" $wl "* ]]; then
+      fix "$c" "${wl%% *}/${wl#* }" "rollout restart ${wl%% *}/${wl#* }" "check '$c' failing: ${FAIL_DETAIL[$c]:-}" \
+        -- k -n "${wl%% *}" rollout restart "${wl#* }"
+      restarted+="$wl "
+    fi
+    case "$c" in "DNS"*|"NTP"*|"TACACS"*|"GitLab"*|"Grafana"|"Prometheus"|"Alertmanager") speaker=1 ;; esac
+  done
+  # 7. LoadBalancer IP not answering: MetalLB speaker may not be announcing after the reboot
+  if (( speaker )) && [[ "${REMEDIATE_ROUND_SPEAKER:-0}" == 0 ]]; then
+    fix "LoadBalancer IPs" metallb-system/speaker "rollout restart metallb-system/ds/speaker" \
+      "service LoadBalancer IPs not answering: ${FAILS[*]}" -- k -n metallb-system rollout restart ds/speaker
+    export REMEDIATE_ROUND_SPEAKER=1
+  fi
+  log "remediation round complete"
+}
+
+cmd_validate() {
+  local wait=0
+  [[ "${1:-}" == "--wait" ]] && wait=${2:-600}
+  local end=$((SECONDS + wait)) c
+  local -A first_fail=() last_err=()
+  while :; do
+    run_checks >/dev/null 2>&1 || true
+    for c in "${FAILS[@]}"; do
+      [[ -n "${first_fail[$c]:-}" ]] || first_fail[$c]=$SECONDS
+      last_err[$c]=${FAIL_DETAIL[$c]}
+    done
+    (( ${#FAILS[@]} == 0 )) && break
+    (( SECONDS >= end )) && break
+    log "waiting: ${#FAILS[@]} check(s) failing (${FAILS[*]}); retry in 20s"
+    sleep 20
+  done
+  run_checks
+  echo
+  # checks that failed during the wait but pass now: slow to come up, recovered without a fix
+  local still=" ${FAILS[*]} "
+  for c in "${!first_fail[@]}"; do
+    [[ "$still" == *" $c "* ]] && continue
+    [[ -n "$RUN_ID" ]] && db event --run "$RUN_ID" --name transient --check "$c" \
+      --seconds "$((SECONDS - first_fail[$c]))" --detail "${last_err[$c]}"
+  done
+  if (( ${#FAILS[@]} == 0 )); then
+    echo "RESULT: READY - cluster and all services healthy. Safe to start the GNS3 lab and project."
+  else
+    echo "RESULT: NOT READY - ${#FAILS[@]} check(s) failing: ${FAILS[*]}"
+    local c
+    for c in "${FAILS[@]}"; do
+      db failure --run "$RUN_ID" --phase "${VALIDATE_PHASE:-validate}" --check "$c" --detail "${FAIL_DETAIL[$c]}"
+    done
+    return 1
+  fi
+}
+
+# On exit: close the run in the DB; after a startup also keep the Kubernetes Warning events
+# of the power-up (they expire after ~1h) and write the startup summary report.
+finish_run() {
+  [[ -n "$RUN_ID" ]] || return 0
+  if [[ "$ACTION" == startup ]]; then
+    local n
+    n=$(k get events -A --field-selector type=Warning -o json 2>/dev/null | db k8s-warnings --run "$RUN_ID")
+    log "captured ${n:-0} Kubernetes warning event(s) from this power-up"
+  fi
+  db run-end --run "$RUN_ID" --rc "$1"
+  if [[ "$ACTION" == startup ]]; then
+    local path
+    path=$(db report --run "$RUN_ID" --write)
+    if [[ -n "$path" ]]; then
+      echo
+      sed -n '1,6p' "$path"
+      echo
+      log "startup report: $path  (latest: $(dirname "$path")/latest.md, or: $0 report)"
+    fi
+  fi
+}
+
+ACTION=${1:-}
+case "$ACTION" in
+  shutdown|startup|validate|remediate)
+    RUN_ID=$(db run-start --action "$ACTION" --actor "${CP_ACTOR:-script}")
+    trap 'rc=$?; finish_run "$rc"; exit $rc' EXIT
+    [[ -n "$RUN_ID" ]] && log "incident log: run $RUN_ID (kubernetes/scripts/cluster_power_db.py history)" ;;
+esac
+
+case "$ACTION" in
+  history)  shift; python3 -I "$SCRIPT_DIR/cluster_power_db.py" history "$@" ;;
+  report)   shift; python3 -I "$SCRIPT_DIR/cluster_power_db.py" report "$@" ;;
+  status)   cmd_status ;;
+  shutdown) cmd_shutdown ;;
+  startup)  cmd_startup ;;
+  validate) shift; cmd_validate "$@" ;;
+  remediate) VALIDATE_PHASE="before remediation"; cmd_validate || true
+             FIX_ROUND="manual"; cmd_remediate
+             VALIDATE_PHASE="after remediation"; cmd_validate --wait 300 ;;
+  *) echo "usage: $0 {status|shutdown|startup|validate [--wait SECONDS]|remediate|history [--last N]|report [--run ID] [--history N]}" >&2; exit 2 ;;
+esac
