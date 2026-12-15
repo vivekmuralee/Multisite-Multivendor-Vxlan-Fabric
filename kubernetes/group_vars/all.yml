@@ -241,6 +241,24 @@ dns_records:
   # - { name: pe1,          ip: 192.168.122.x }
   # - { name: pe2,          ip: 192.168.122.y }
 
+# ZTP server for new Cumulus switches (tag: ztp). nginx serves one day-0 script over plain HTTP at
+# http://<ztp_lb_ip>/cumulus-ztp.sh to the management network only. The script picks the switch by its
+# eth0 MAC and sets hostname, static mgmt IP, DNS, NTP, SSH key and banner; the fabric config (BGP, EVPN)
+# stays hand-applied from cumulus/samples/. No secrets are served: the script holds a public key only.
+# Trigger on a switch console:  sudo ztp -r http://192.168.122.67/cumulus-ztp.sh
+# (libvirt's DHCP on virbr0 answers first and cannot send option 239, so automatic ZTP is not used.)
+ztp_namespace: ztp
+ztp_lb_ip: 192.168.122.67
+ztp_image: nginxinc/nginx-unprivileged:1.27-alpine
+ztp_clients: "{{ netsvc_clients }}"      # who may fetch the script
+ztp_gateway: 192.168.122.1
+ztp_prefix: 24
+ztp_ssh_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMRtYNZIuhW6Axh/6cPWqs1G53paLrZVqPma3qsiyy3a"
+# eth0 MAC of each switch (GNS3 node, first adapter). Re-check after recreating a node in GNS3.
+ztp_switches:
+  - { name: cl-bl-lf-1, mac: "0c:de:7f:ed:00:00", ip: 192.168.122.38, role: Border leaf, asn: 65015, vtep: 10.0.0.15 }
+  - { name: cl-bl-lf-2, mac: "0c:06:66:df:00:00", ip: 192.168.122.39, role: Border leaf, asn: 65016, vtep: 10.0.0.16 }
+
 # NTP: chrony on the official Alpine image (package installed at pod start, ~5 s). It runs with -x:
 # it serves time but never touches the node clock, so it needs no CAP_SYS_TIME and drops to user
 # chrony, keeping only CAP_NET_BIND_SERVICE. Use non-smearing upstreams only (not time.google.com).
