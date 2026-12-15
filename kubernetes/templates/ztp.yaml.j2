@@ -22,23 +22,31 @@ case "$MAC" in
   *) echo "ztp: no entry for MAC $MAC in ztp_switches - nothing configured"; exit 1 ;;
 esac
 
-set -e
+# Cumulus Linux 5.16 syntax (5.4 used "service dns|ntp mgmt ..." and "ip address dhcp").
+# The settings that have to work (hostname, address, DHCP off) stop the script on error. The
+# others are tried one by one: a rejected command is logged, the rest is still applied, and the
+# script exits 1 at the end so ZTP reports it.
+FAILED=0
+try() { "$@" || { echo "ztp: FAILED: $*"; FAILED=$((FAILED+1)); }; }
 
 # Anything staged but not applied would be applied by the "nv config apply" below too.
 nv config detach || true
 
+set -e
 nv set system hostname "$NAME"
 
-# Static management address instead of DHCP (replaces the lease that libvirt handed out).
-nv unset interface eth0 ip address dhcp || true
+# Static management address instead of the DHCP lease that libvirt handed out.
+nv set interface eth0 ipv4 dhcp-client state disabled
 nv set interface eth0 ip address "$IP/{{ ztp_prefix }}"
-nv set interface eth0 ip gateway {{ ztp_gateway }}
+set +e
+try nv set interface eth0 ip gateway {{ ztp_gateway }}
 
-# Fabric DNS and NTP (CoreDNS and chrony in the cluster), through the mgmt VRF.
-nv set service dns mgmt server {{ dns_lb_ip }}
-nv set service ntp mgmt server {{ ntp_lb_ip }} iburst on
+# Fabric DNS and NTP (CoreDNS and chrony in the cluster). NTP runs in the mgmt VRF.
+try nv set system dns server {{ dns_lb_ip }}
+try nv set system ntp vrf mgmt
+try nv set system ntp server {{ ntp_lb_ip }} iburst on
 
-nv set system message pre-login "Authorized access only. Activity on this device is monitored and logged."
+try nv set system message pre-login "Authorized access only. Activity on this device is monitored and logged."
 
 # SSH key for the cumulus user (public key only).
 install -d -m 700 -o cumulus -g cumulus /home/cumulus/.ssh
@@ -60,12 +68,17 @@ cat > /tmp/ztp_motd.yaml <<MOTD
             Day-0 by ZTP. Fabric config is applied by hand with NVUE (cumulus/samples/).
           ================================================================================
 MOTD
-nv config patch /tmp/ztp_motd.yaml
+try nv config patch /tmp/ztp_motd.yaml
 rm -f /tmp/ztp_motd.yaml
 
 nv config diff -o commands || true
+set -e
 nv config apply -y
 nv config save
+if [ "$FAILED" -ne 0 ]; then
+  echo "ztp: applied, but $FAILED setting(s) were rejected - see FAILED lines above"
+  exit 1
+fi
 echo "ztp: day-0 done for $NAME ($IP)"
 exit 0
 {% endset %}
