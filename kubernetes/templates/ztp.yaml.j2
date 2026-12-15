@@ -44,7 +44,7 @@ try nv set interface eth0 ip gateway {{ ztp_gateway }}
 # Fabric DNS and NTP (CoreDNS and chrony in the cluster). NTP runs in the mgmt VRF.
 try nv set system dns server {{ dns_lb_ip }}
 try nv set system ntp vrf mgmt
-try nv set system ntp server {{ ntp_lb_ip }} iburst on
+try nv set system ntp server {{ ntp_lb_ip }} iburst enabled
 
 try nv set system message pre-login "Authorized access only. Activity on this device is monitored and logged."
 
