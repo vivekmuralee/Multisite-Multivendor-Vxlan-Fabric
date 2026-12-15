@@ -254,6 +254,13 @@ ztp_clients: "{{ netsvc_clients }}"      # who may fetch the script
 ztp_gateway: 192.168.122.1
 ztp_prefix: 24
 ztp_ssh_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMRtYNZIuhW6Axh/6cPWqs1G53paLrZVqPma3qsiyy3a"
+# TACACS+ client config pushed by the script (same server, key and excluded users as
+# cumulus/samples/cl_tacacs_sample_config.txt). The shared key is served from a Secret at
+# http://<ztp_lb_ip>/tacacs-key to ztp_clients only. It is applied with a rollback timer: unless you run
+# "nv config apply --confirm-yes" on the switch within ztp_tacacs_confirm, TACACS+ is rolled back.
+ztp_tacacs: true
+ztp_tacacs_confirm: 15m
+ztp_tacacs_exclude_users: [cumulus, monitor]    # stay local-only: Ansible and the NVUE REST monitor
 # eth0 MAC of each switch (GNS3 node, first adapter). Re-check after recreating a node in GNS3.
 ztp_switches:
   - { name: cl-bl-lf-1, mac: "0c:de:7f:ed:00:00", ip: 192.168.122.38, role: Border leaf, asn: 65015, vtep: 10.0.0.15 }

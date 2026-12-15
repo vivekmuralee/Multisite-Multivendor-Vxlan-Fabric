@@ -526,6 +526,14 @@ Run on each new switch console (log in as `cumulus`; the first login asks for a 
     sudo ztp -r http://192.168.122.67/cumulus-ztp.sh      # runs now, whatever the ZTP state
     sudo ztp -s                                           # status of the last run
 
+- **TACACS+ (`ztp_tacacs`):** the last step of the script adds the TACACS+ client (server 192.168.122.63,
+  vrf mgmt, source-ip = the switch mgmt IP, accounting, `cumulus` and `monitor` excluded, order `tacacs local`)
+  and applies it with `nv config apply --confirm 15m`. **It rolls back by itself** unless you test a TACACS+
+  login (`ssh netadmin@<switch>`) and then run on the switch:
+  `nv config apply --confirm-yes ; nv config save`. The day-0 config is saved before this step, so a rollback
+  removes only TACACS+. The step is skipped if :49 is unreachable. The shared key is the Secret `ztp/ztp-secrets`
+  (from `artifacts/tacacs-key`), served at `/tacacs-key` to the management network only, over plain HTTP:
+  set `ztp_tacacs: false` to leave it out and paste the key by hand.
 - **Why not automatic?** libvirt's DHCP on `virbr0` answers every request first and cannot send option 239,
   so a second DHCP server in the cluster would lose the race. Automatic ZTP needs `dhcp-option=239,<url>`
   in the libvirt network (restart = outage) or a DHCP server that replaces libvirt's.

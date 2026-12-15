@@ -1202,11 +1202,14 @@
   environment:
     KUBECONFIG: /etc/kubernetes/admin.conf
   tasks:
-    - name: Render ZTP manifests
+    - name: Render ZTP manifests (the Secret contains the TACACS+ shared key)
       ansible.builtin.template:
         src: templates/ztp.yaml.j2
         dest: /root/ztp.yaml
-        mode: "0644"
+        mode: "0600"
+      vars:
+        tacacs_key: "{{ lookup('ansible.builtin.password', playbook_dir + '/artifacts/tacacs-key', length=32, chars=['ascii_letters', 'digits']) }}"
+      no_log: true
 
     - name: Apply ZTP server
       ansible.builtin.command: kubectl apply -f /root/ztp.yaml
