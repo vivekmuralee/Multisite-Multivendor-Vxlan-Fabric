@@ -215,7 +215,7 @@ nv config apply -y
 # Verify
 nv show bridge domain br_default vlan             # 10/20/30 -> VNIs (+100 auto)
 nv show evpn vni                                  # 10010/10020/10030 L2 + 10100 L3
-nv show interface vlan10 ip vrr                   # 10.20.10.254/24
+nv show interface vlan10 ip vrr                   # 10.20.10.254/24git
 sudo vtysh -c "show bgp l2vpn evpn route type multicast"   # type-3 per VNI per VTEP
 sudo vtysh -c "show evpn vni 10010"               # remote VTEPs (other leafs)
 ip route show vrf TENANT_A                        # local 10.20.x.0/24 connected
