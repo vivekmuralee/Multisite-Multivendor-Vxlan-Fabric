@@ -56,9 +56,16 @@ nv set service snmp-server readonly-community {{ snmp_community }} access {{ snm
 nv set service snmp-server system-location "{{ snmp_location }}"
 
 # Fabric NTP + DNS: chrony / CoreDNS on the Kubernetes cluster (kubernetes/, tag "netsvc").
+# Cumulus 5.10+/5.16 moved DNS and NTP under "system" and changed iburst to "enabled".
+{% if (cumulus_os_version | default('5.4')) is version('5.10', '>=') %}
+nv set system ntp vrf mgmt
+nv set system ntp server {{ ntp_server }} iburst enabled
+nv set system dns server {{ dns_server }}
+{% else %}
 # NVUE 5.4 has no DNS search-domain setting: use full names (cl-lf-1.lab.internal).
 nv set service ntp mgmt server {{ ntp_server }} iburst on
 nv set service dns mgmt server {{ dns_server }}
+{% endif %}
 
 # Banners. pre-login -> /etc/issue.net (sshd Banner), post-login -> /etc/motd.
 # nv set rejects newlines in a value, so the multi-line MOTD goes in with nv config patch.
@@ -74,8 +81,8 @@ cat > /tmp/nv_motd.yaml <<'MOTD'
             Mgmt: {{ ansible_host }} (vrf mgmt)  |  ASN {{ router_asn }}{% if vtep_ip is defined %}  |  VTEP {{ vtep_ip }}{% endif %}
 
           --------------------------------------------------------------------------------
-            Config is applied by hand with NVUE (cumulus/samples/): stage with nv set,
-            review with "nv config diff", then "nv config apply".
+            Config is managed by Ansible (cumulus/site.yml) - avoid manual changes;
+            review with "nv config diff" before "nv config apply".
           ================================================================================
 MOTD
 nv config patch /tmp/nv_motd.yaml

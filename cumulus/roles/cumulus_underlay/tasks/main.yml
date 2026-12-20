@@ -7,6 +7,16 @@
 # also means no separate FRR-daemon-enable or restart-frr step is needed:
 # NVUE (re)generates frr.conf/daemons and restarts what it needs to as part
 # of "nv config apply" itself.
+- name: Detect Cumulus Linux version for NVUE syntax compatibility
+  ansible.builtin.shell: awk -F= '/^VERSION_ID=/{gsub(/"/,"",$2); print $2}' /etc/os-release
+  register: cumulus_os_version_cmd
+  changed_when: false
+  check_mode: false
+
+- name: Set detected Cumulus version fact
+  ansible.builtin.set_fact:
+    cumulus_os_version: "{{ cumulus_os_version_cmd.stdout | trim | default('5.4', true) }}"
+
 - name: Render NVUE underlay/EVPN-transit command set
   ansible.builtin.template:
     src: nv_underlay.sh.j2
