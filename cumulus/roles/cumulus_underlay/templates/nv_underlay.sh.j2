@@ -5,7 +5,7 @@
 # nothing here takes effect until that commit happens.
 set -e
 
-nv set interface lo ip address {{ loopback_ip }}
+nv set interface lo {{ nv_ip }} address {{ loopback_ip }}
 
 {% if 'spine' in group_names %}
 {% for downlink in downlinks %}
@@ -30,12 +30,22 @@ nv set vrf default router bgp neighbor {{ uplink.interface }} peer-group UNDERLA
 # set either globally or on that vrf.
 nv set router bgp autonomous-system {{ router_asn }}
 nv set router bgp router-id {{ loopback_ip.split('/')[0] }}
-nv set router bgp enable on
+nv set router bgp {{ nv_enable }}
 
+{% if nv_new_syntax | bool %}
+# BFD (5.15+): turn BFD on globally and define the profile every BFD-protected
+# BGP session uses (UNDERLAY here, the PE sessions on a border leaf). BGP
+# rejects "bfd" without a profile. Changing the global BFD state restarts FRR.
+nv set router bfd state enabled
+nv set router bfd profile {{ bfd_profile.name }} detect-multiplier {{ bfd_profile.detect_multiplier }}
+nv set router bfd profile {{ bfd_profile.name }} min-rx-interval {{ bfd_profile.min_rx_interval }}
+nv set router bfd profile {{ bfd_profile.name }} min-tx-interval {{ bfd_profile.min_tx_interval }}
+
+{% endif %}
 nv set vrf default router bgp peer-group UNDERLAY remote-as external
-nv set vrf default router bgp peer-group UNDERLAY bfd enable on
-nv set vrf default router bgp peer-group UNDERLAY address-family ipv4-unicast enable on
-nv set vrf default router bgp peer-group UNDERLAY address-family l2vpn-evpn enable on
+nv set vrf default router bgp peer-group UNDERLAY {{ nv_bfd }}
+nv set vrf default router bgp peer-group UNDERLAY address-family ipv4-unicast {{ nv_enable }}
+nv set vrf default router bgp peer-group UNDERLAY address-family l2vpn-evpn {{ nv_enable }}
 
 # Loopback advertised as a /32 host route, ECMP across all eBGP paths.
 nv set vrf default router bgp address-family ipv4-unicast network {{ loopback_ip }}
@@ -45,15 +55,15 @@ nv set vrf default router bgp address-family ipv4-unicast multipaths ebgp {{ bgp
 # next-hop-setting "auto" is FRR's native L2VPN-EVPN behaviour - it does not
 # rewrite next-hop for this AFI the way it does for ipv4-unicast - so this is
 # the equivalent of the old frr.conf's explicit "attribute-unchanged next-hop").
-nv set vrf default router bgp address-family l2vpn-evpn enable on
+nv set vrf default router bgp address-family l2vpn-evpn {{ nv_enable }}
 
-nv set vrf default router bgp enable on
+nv set vrf default router bgp {{ nv_enable }}
 
 # SNMPv2c (read-only) on the management VRF for the Prometheus SNMP exporter.
-nv set service snmp-server enable on
-nv set service snmp-server listening-address all vrf mgmt
-nv set service snmp-server readonly-community {{ snmp_community }} access {{ snmp_allowed_prefix }}
-nv set service snmp-server system-location "{{ snmp_location }}"
+nv set {{ nv_snmp }} {{ nv_enable }}
+nv set {{ nv_snmp }} listening-address all vrf mgmt
+nv set {{ nv_snmp }} readonly-community {{ snmp_community }} access {{ snmp_allowed_prefix }}
+nv set {{ nv_snmp }} system-location "{{ snmp_location }}"
 
 # Fabric NTP + DNS: chrony / CoreDNS on the Kubernetes cluster (kubernetes/, tag "netsvc").
 # Cumulus 5.10+/5.16 moved DNS and NTP under "system" and changed iburst to "enabled".
@@ -93,4 +103,14 @@ rm -f /tmp/nv_motd.yaml
 # serves the API is enabled OS-level by the role's tasks, not by NVUE.
 nv set system aaa user {{ nvue_api_user }} role nvue-monitor
 nv set system aaa user {{ nvue_api_user }} hashed-password '{{ nvue_api_hashed_password }}'
-nv set system aaa user {{ nvue_api_user }} enable on
+nv set system aaa user {{ nvue_api_user }} {{ nv_enable }}
+{% if nv_new_syntax | bool %}
+
+# gNMI dial-in server (5.10+; 5.4 has none) for the Kubernetes gnmic collector,
+# next to the Arista switches. TLS only, with the switch's self-signed
+# certificate (gnmic uses skip-verify); same read-only monitor user as the API.
+# Bound to the mgmt address - the default is localhost only.
+nv set system gnmi-server listening-address {{ ansible_host }}
+nv set system gnmi-server port {{ cumulus_gnmi_port }}
+nv set system gnmi-server state enabled
+{% endif %}

@@ -136,12 +136,16 @@ ansible-playbook site.yml --check --diff  # dry run
 Update these (or swap in DNS names) if your GNS3 topology differs, and set
 `remote_user`/SSH key in `ansible.cfg` as needed.
 
-The PE side is not configured by this repo. Each PE needs, in the tenant
-VRF: `mtu 9216` and BFD on its border-leaf-facing /30s, an eBGP neighbor per
-border leaf with `default-originate`, and `maximum-paths 2` plus
-`bgp bestpath as-path multipath-relax` so it load-shares 10.20.0.0/16
-across AS 65015 and AS 65016. A full Cisco IOS example for PE1 is in the
-Notes of `samples/cl-bl-lf-1_sample_config.txt`.
+The PE side is configured by `../mpls/` (AS 65500 MPLS L3VPN backbone). Each
+border-leaf cable carries vrf TENANT untagged and vrf DCI on `.200`, MTU 2000
+(the CSR1000v backbone limit). The PE lines for each border leaf are in
+the Notes of `samples/cl-bl-lf-1_sample_config.txt` and
+`samples/cl-bl-lf-2_sample_config.txt`.
+
+The border leafs run Cumulus Linux 5.16 rather than 5.4, so their samples use
+the 5.10+ NVUE syntax (`state enabled`, `ipv4 address`, `system snmp-server`,
+...). The templates pick the syntax from `cumulus_os_version` (see the `nv_*`
+vars in `group_vars/all/vars.yml`).
 
 ## Before using this beyond a lab
 

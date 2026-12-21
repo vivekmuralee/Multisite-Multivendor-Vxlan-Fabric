@@ -153,8 +153,8 @@ has one RMAC per remote VTEP that has the VRF.
 ### 4.4 Data-plane reachability to a remote VTEP
 
 ```bash
-ping -c3 -I lo 10.0.0.14                # from lf-1 loopback to remote VTEP (underlay)
-ping -c3 -I lo -M do -s 9000 10.0.0.14  # check jumbo path (9028 incl. headers < 9216)
+ping -c3 -I 10.0.0.11 10.0.0.14                # from lf-1 loopback to remote VTEP (underlay)
+ping -c3 -I 10.0.0.11 -M do -s 9000 10.0.0.14  # check jumbo path (9028 incl. headers < 9216)
 ```
 
 If control plane is good but traffic fails, check hardware/switchd:
@@ -322,13 +322,13 @@ Checks:
 ### 8.1 Rules that make results meaningful
 
 * Underlay (loopback to loopback) is in the **default** VRF; tenant traffic is in `$VRF`. Always choose the VRF explicitly with `ip vrf exec` (or `-I`).
-* Source from the right interface: `-I lo` for underlay tests, `-I vlan10` for tenant tests.
+* Source from the right interface: the loopback *address* for underlay tests (`-I 10.0.0.11` - not `-I lo`, which binds the socket to the lo device so the echo is never routed and always fails), `-I vlan10` for tenant tests.
 * In VXLAN the tenant path appears as one routed hop to the remote anycast gateway; the underlay hops (spine) are encapsulated and not visible in a tenant traceroute. Test the two layers separately.
 
 ### 8.2 Leaf-to-leaf (underlay)
 
 ```bash
-ping -c3 -I lo 10.0.0.12
+ping -c3 -I 10.0.0.11 10.0.0.12
 traceroute -s 10.0.0.11 10.0.0.12         # expect: spine -> 10.0.0.12
 traceroute -s 10.0.0.11 -n -w1 10.0.0.16  # one of sp-1 / sp-2 shown, ECMP-dependent
 mtr -rwn -c 10 -a 10.0.0.11 10.0.0.12     # if mtr installed
@@ -465,7 +465,7 @@ ansible leaf   -m shell -a "nv show evpn vni"
 ansible leaf -m shell -a "sudo vtysh -c 'show evpn mac vni all' | grep -i aa:bb:cc:dd:ee:ff"
 
 # Ping every remote VTEP from each leaf
-ansible leaf -m shell -a 'for ip in 10.0.0.11 10.0.0.12 10.0.0.13 10.0.0.14 10.0.0.15 10.0.0.16; do ping -c1 -W1 -I lo $ip >/dev/null && echo "$ip ok" || echo "$ip FAIL"; done'
+ansible leaf -m shell -a 'for ip in 10.0.0.11 10.0.0.12 10.0.0.13 10.0.0.14 10.0.0.15 10.0.0.16; do ping -c1 -W1 -I {{ vtep_ip }} $ip >/dev/null && echo "$ip ok" || echo "$ip FAIL"; done'
 ```
 
 (Add `-b` if sudo is needed and not already set in `ansible.cfg`; use the vault option
@@ -482,7 +482,7 @@ Print/paste into the change ticket. Mark each as PASS/FAIL.
 | 3 | Underlay BGP | `nv show vrf default router bgp neighbor` | all Established (leaf 2, spine 6) |
 | 4 | BFD | `vtysh -c "show bfd peers brief"` | all up |
 | 5 | Loopback ECMP | `ip route show 10.0.0.1X/32` | 2 next-hops |
-| 6 | VTEP ping | `ping -I lo 10.0.0.1X` | 0% loss, jumbo ok |
+| 6 | VTEP ping | `ping -I <own loopback> 10.0.0.1X` | 0% loss, jumbo ok |
 | 7 | EVPN AF | `vtysh -c "show bgp l2vpn evpn summary"` | all Established, pfx > 0 |
 | 8 | VNIs | `nv show evpn vni` | 10010/20/30 and 10100 present |
 | 9 | Remote VTEPs | `vtysh -c "show evpn vni 10010"` | all carrying leafs listed |

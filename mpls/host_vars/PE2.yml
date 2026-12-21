@@ -1,0 +1,7 @@
+---
+loopback_ip: 172.16.255.12
+ce_handoffs:
+  - { intf: GigabitEthernet2, peer: cl-bl-lf-1, peer_port: swp4, peer_asn: 65015,
+      tenant: { ip: 192.168.100.6, peer_ip: 192.168.100.5 }, dci: { ip: 192.168.110.6, peer_ip: 192.168.110.5 } }
+  - { intf: GigabitEthernet3, peer: cl-bl-lf-2, peer_port: swp4, peer_asn: 65016,
+      tenant: { ip: 192.168.101.6, peer_ip: 192.168.101.5 }, dci: { ip: 192.168.111.6, peer_ip: 192.168.111.5 } }

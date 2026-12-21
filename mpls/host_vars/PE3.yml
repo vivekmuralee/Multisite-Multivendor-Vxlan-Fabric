@@ -1,0 +1,8 @@
+---
+loopback_ip: 172.16.255.13
+# Other end: arista/host_vars/<border leaf>.yml (wan_uplinks).
+ce_handoffs:
+  - { intf: GigabitEthernet4, peer: arista-bl-lf-1, peer_port: Ethernet4, peer_asn: 65103,
+      tenant: { ip: 192.168.102.6, peer_ip: 192.168.102.5 }, dci: { ip: 192.168.112.6, peer_ip: 192.168.112.5 } }
+  - { intf: GigabitEthernet5, peer: arista-bl-lf-2, peer_port: Ethernet4, peer_asn: 65104,
+      tenant: { ip: 192.168.103.6, peer_ip: 192.168.103.5 }, dci: { ip: 192.168.113.6, peer_ip: 192.168.113.5 } }

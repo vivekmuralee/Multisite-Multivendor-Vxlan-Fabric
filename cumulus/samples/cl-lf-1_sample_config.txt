@@ -105,7 +105,7 @@ nv show vrf default router bgp neighbor           # swp1, swp2 established
 sudo vtysh -c "show bgp summary"
 sudo vtysh -c "show bgp l2vpn evpn summary"       # EVPN AF up (0 routes yet is fine)
 ip route show 10.0.0.12/32                        # 2 nexthops (once cl-lf-2 is up)
-ping -c3 -I lo 10.0.0.1                           # spine loopback reachable
+ping -c3 -I 10.0.0.11 10.0.0.1                           # spine loopback reachable
 
 -------------------------------------------------------------------------------
 Step 3 - VXLAN tunnel endpoint (VTEP)

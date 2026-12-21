@@ -1,0 +1,7 @@
+---
+loopback_ip: 172.16.255.14
+ce_handoffs:
+  - { intf: GigabitEthernet4, peer: arista-bl-lf-1, peer_port: Ethernet3, peer_asn: 65103,
+      tenant: { ip: 192.168.102.2, peer_ip: 192.168.102.1 }, dci: { ip: 192.168.112.2, peer_ip: 192.168.112.1 } }
+  - { intf: GigabitEthernet5, peer: arista-bl-lf-2, peer_port: Ethernet3, peer_asn: 65104,
+      tenant: { ip: 192.168.103.2, peer_ip: 192.168.103.1 }, dci: { ip: 192.168.113.2, peer_ip: 192.168.113.1 } }

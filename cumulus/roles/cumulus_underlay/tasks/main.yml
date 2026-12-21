@@ -36,6 +36,8 @@
   ansible.builtin.command: nv config diff
   register: cumulus_underlay_nvue_diff
   changed_when: false
+  # 5.16 exits 1 when something is staged (5.4 exits 0); only other codes are errors.
+  failed_when: cumulus_underlay_nvue_diff.rc not in [0, 1]
 
 - name: Apply pending NVUE configuration
   ansible.builtin.command: nv config apply -y

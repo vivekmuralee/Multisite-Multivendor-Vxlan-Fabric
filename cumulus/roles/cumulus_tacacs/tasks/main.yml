@@ -32,7 +32,7 @@
   register: cumulus_tacacs_prediff
   changed_when: false
   check_mode: false
-  failed_when: cumulus_tacacs_prediff.stdout | trim | length > 0
+  failed_when: cumulus_tacacs_prediff.rc not in [0, 1] or cumulus_tacacs_prediff.stdout | trim | length > 0
 
 - name: Detect Cumulus Linux version for NVUE syntax compatibility
   ansible.builtin.shell: awk -F= '/^VERSION_ID=/{gsub(/"/,"",$2); print $2}' /etc/os-release
@@ -66,6 +66,8 @@
   register: cumulus_tacacs_diff
   changed_when: false
   check_mode: false
+  # 5.16 exits 1 when something is staged (5.4 exits 0).
+  failed_when: cumulus_tacacs_diff.rc not in [0, 1]
 
 - name: Apply with an automatic rollback timer
   ansible.builtin.command: nv config apply --confirm {{ tacacs_confirm }} -y

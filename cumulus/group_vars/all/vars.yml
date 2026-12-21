@@ -63,6 +63,10 @@ snmp_location: "GNS3 lab - Multisite VXLAN fabric"
 nvue_api_user: monitor
 nvue_api_hashed_password: "$6$fabricmon$ZBPcdnLwQSzXlIb8BajMVLICU2Yf4D0ZZg1kHYiCSMt8O4dUjBZMruZlf4EW2p8FyadbWuJDJ9tI1HvIwNj0p/"
 
+# gNMI dial-in (Cumulus 5.10+ only - the border leafs): TLS, self-signed cert,
+# user nvue_api_user. Keep in sync with kubernetes/group_vars/all.yml gnmi_targets.
+cumulus_gnmi_port: 9339
+
 # Fabric NTP + DNS on the Kubernetes cluster (kubernetes/, tag "netsvc"), reached via vrf mgmt.
 ntp_server: 192.168.122.65
 dns_server: 192.168.122.64
@@ -88,3 +92,38 @@ tacacs_exclude_users: [cumulus, monitor]
 tacacs_nvue_groups:
   tacacs15: [nvshow, nvset, nvapply]
   tacacs1: [nvshow]
+
+# Multisite (Phase 3): L2-only segments stretched to the Arista site over the
+# DCI (see group_vars/border_leaf.yml). No SVI / anycast gateway - each site
+# routes in its own VRF. The route target is pinned to <vni>:<vni> so it matches
+# Arista's; NVUE would otherwise derive <asn>:<vni> per switch.
+# Keep identical to arista/group_vars/all/vars.yml.
+l2_stretched_vnis:
+  - vlan: 50
+    vni: 10050
+    name: DCI_STRETCH
+
+# BFD timers for every BFD-protected BGP session (spine uplinks, PE links).
+# Same as the 5.4 defaults and the PE side (mpls/: bfd interval 300 min_rx 300
+# multiplier 3) = ~900 ms detection. Rendered as a named profile on 5.15+ only;
+# 5.4 has no profiles and runs these values as its defaults.
+bfd_profile:
+  name: BFD_300X3
+  detect_multiplier: 3
+  min_rx_interval: 300     # ms
+  min_tx_interval: 300     # ms
+
+# NVUE syntax by Cumulus release. The roles detect cumulus_os_version on the
+# switch (render.yml takes it from host_vars); 5.10+ (the 5.16 border leafs)
+# renamed booleans to enabled/disabled, "enable" to "state", interface "ip"
+# to "ipv4", put the interface vrf one level up, and moved SNMP under system.
+nv_new_syntax: "{{ (cumulus_os_version | default('5.4')) is version('5.10', '>=') }}"
+nv_enable: "{{ 'state enabled' if nv_new_syntax | bool else 'enable on' }}"
+nv_disable: "{{ 'state disabled' if nv_new_syntax | bool else 'enable off' }}"
+nv_on: "{{ 'enabled' if nv_new_syntax | bool else 'on' }}"
+nv_ip: "{{ 'ipv4' if nv_new_syntax | bool else 'ip' }}"
+nv_intf_vrf: "{{ 'vrf' if nv_new_syntax | bool else 'ip vrf' }}"
+# 5.15+ attaches BFD to a BGP neighbor/peer-group only through a named profile
+# ("'profile' is a required property" otherwise), defined under "router bfd".
+nv_bfd: "{{ ('bfd profile ' ~ bfd_profile.name) if nv_new_syntax | bool else 'bfd enable on' }}"
+nv_snmp: "{{ 'system snmp-server' if nv_new_syntax | bool else 'service snmp-server' }}"

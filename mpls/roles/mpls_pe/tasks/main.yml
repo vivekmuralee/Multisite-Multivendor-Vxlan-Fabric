@@ -1,0 +1,5 @@
+---
+- name: Push PE services - VRFs, border-leaf handoffs, MP-BGP
+  cisco.ios.ios_config:
+    src: pe.j2
+    save_when: modified

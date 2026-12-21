@@ -1,4 +1,14 @@
 ---
+- name: Detect Cumulus Linux version for NVUE syntax compatibility
+  ansible.builtin.shell: awk -F= '/^VERSION_ID=/{gsub(/"/,"",$2); print $2}' /etc/os-release
+  register: cumulus_os_version_cmd
+  changed_when: false
+  check_mode: false
+
+- name: Set detected Cumulus version fact
+  ansible.builtin.set_fact:
+    cumulus_os_version: "{{ cumulus_os_version_cmd.stdout | trim | default('5.4', true) }}"
+
 - name: Render NVUE border-leaf command set
   ansible.builtin.template:
     src: nv_border_leaf.sh.j2
@@ -18,6 +28,8 @@
   ansible.builtin.command: nv config diff
   register: cumulus_border_leaf_nvue_diff
   changed_when: false
+  # 5.16 exits 1 when something is staged (5.4 exits 0); only other codes are errors.
+  failed_when: cumulus_border_leaf_nvue_diff.rc not in [0, 1]
 
 - name: Apply pending NVUE configuration
   ansible.builtin.command: nv config apply -y

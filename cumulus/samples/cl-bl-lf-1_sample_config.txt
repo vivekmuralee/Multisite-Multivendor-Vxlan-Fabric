@@ -1,41 +1,84 @@
 ===============================================================================
-Hand-apply configuration guide - BORDER LEAF 1 (cl-bl-lf-1)
+Hand-apply configuration guide - BORDER LEAF 1 (cl-bl-lf-1) - Cumulus Linux 5.16
 ===============================================================================
 Step-by-step NVUE configuration for cl-bl-lf-1, applied by hand one layer at a
 time. Each step stages "nv set" commands, applies them, then verifies the
 result before moving on. Steps 1-5 match the Ansible cumulus_underlay and
-cumulus_overlay roles, step 6 matches the cumulus_border_leaf role.
+cumulus_overlay roles, steps 6-7 match the cumulus_border_leaf role (the
+output of "ansible-playbook render.yml --limit cl-bl-lf-1" in build/cl-bl-lf-1/),
+steps 8-10 the system part of cumulus_underlay, step 11 tacacs.yml.
 
 Every line starting with "#" is a shell comment, so a whole step block can be
 pasted into the switch CLI as-is.
 
+NVUE syntax: the border leafs run Cumulus Linux 5.16, NOT 5.4 like
+cl-sp-1/2 and cl-lf-1..4. 5.10+ renamed a lot of the NVUE tree - do not mix
+lines from the 5.4 samples into this one. The differences that matter here:
+
+  5.4 (cl-lf-1..4 samples)                  5.16 (this sample)
+  ----------------------------------------  ----------------------------------------
+  ... enable on                             ... state enabled
+  ... enable off                            ... state disabled
+  interface X ip address A/L                interface X ipv4 address A/L
+  interface X ip vrf V                      interface X vrf V
+  interface vlanN ip vrr ...                interface vlanN ipv4 vrr ...
+  ... bfd enable on                         ... bfd profile BFD_300X3
+                                            (+ nv set router bfd ... - step 2)
+  path-selection multipath aspath-ignore on path-selection multipath aspath-ignore enabled
+  service snmp-server ...                   system snmp-server ...
+  service ntp mgmt server X iburst on       system ntp vrf mgmt + server X iburst enabled
+  service dns mgmt server X                 system dns server X
+  tacacs server 1 host X / tacacs enable on tacacs server X priority 5 (no enable)
+  authentication-order 1 tacacs / 2 local   authentication order tacacs local
+  route-map R rule N match ip-prefix-list  + route-map R rule N match type ipv4
+
 Role in fabric : border leaf / border gateway - full L2 + L3 EVPN member of
                  the fabric (same tenant VRF / VLANs / VNIs as every leaf),
-                 plus VRF-lite eBGP to both WAN/MPLS PE routers
+                 plus the WAN side towards the MPLS backbone (mpls/):
+                   Phase 2 - VRF-lite eBGP in TENANT_A to PE1 and PE2
+                             (PE vrf TENANT, L3VPN to the Arista site)
+                   Phase 3 - DCI underlay on swpX.200 (PE vrf DCI) and
+                             EVPN multihop to the Arista border leafs for
+                             the stretched VNI 10050
 Management IP  : 192.168.122.38
 Loopback IP    : 10.0.0.15/32
 VTEP IP        : 10.0.0.15
 Router ASN     : 65015
-Fabric MTU     : 9216 (all fabric swp links)
+Fabric MTU     : 9216 (spine uplinks swp1/swp2)
 Uplinks        : swp1 -> cl-sp-1, swp2 -> cl-sp-2 (spine port swp5)
-WAN links      : swp3 -> PE1 (AS 65101), 192.168.100.1/30 <-> 192.168.100.2
-                 swp4 -> PE2 (AS 65102), 192.168.100.5/30 <-> 192.168.100.6
-                 MTU 9216 (same as the fabric - PE side must match)
+WAN links      : swp3 -> PE1 GigabitEthernet2 (AS 65500)
+                   untagged  TENANT_A  192.168.100.1/30 <-> 192.168.100.2
+                   swp3.200  default   192.168.110.1/30 <-> 192.168.110.2   (DCI)
+                 swp4 -> PE2 GigabitEthernet2 (AS 65500)
+                   untagged  TENANT_A  192.168.100.5/30 <-> 192.168.100.6
+                   swp4.200  default   192.168.110.5/30 <-> 192.168.110.6   (DCI)
+                 MTU 2000 - the CSR1000v backbone NICs pass ~2032-byte
+                 packets at most, so the whole WAN path runs at 2000
+DCI EVPN peers : arista-bl-lf-1 10.255.0.13 (AS 65103)
+                 arista-bl-lf-2 10.255.0.14 (AS 65104)
 
 Tenant design (identical to every other leaf)
   VRF TENANT_A, L3 VNI 10100 (VLAN 100)
   VLAN 10 / VNI 10010  WEB  10.20.10.0/24  gw 10.20.10.254
   VLAN 20 / VNI 10020  APP  10.20.20.0/24  gw 10.20.20.254
   VLAN 30 / VNI 10030  DB   10.20.30.0/24  gw 10.20.30.254
+  VLAN 50 / VNI 10050  DCI_STRETCH  L2 only, stretched to the Arista site
 
 -------------------------------------------------------------------------------
 Before you start
 -------------------------------------------------------------------------------
+# Right box, right release? (5.16.x expected)
+nv show system | grep -iE "hostname|build|version"
+
 # Anything staged but not applied? (should print nothing)
 nv config diff
 
 # Throw away a half-staged change if you need to start a step again
 #   nv config detach
+
+# A ZTP run can leave an apply waiting for confirmation (TACACS+ is pushed
+# with "apply --confirm"). Check before staging anything on top of it:
+nv config history | head -5
 
 # Leftover pre-NVUE ifupdown2 fragments break ifreload - move them out:
 ls -l /etc/network/interfaces.d/
@@ -48,17 +91,22 @@ ip -br link | grep -E "^vni[0-9]+"                # none expected
 Step 1 - Loopback and fabric uplinks
 -------------------------------------------------------------------------------
 # Loopback = router-id, BGP source of truth and later the VTEP (tunnel) IP.
-nv set interface lo ip address 10.0.0.15/32
+nv set interface lo ipv4 address 10.0.0.15/32
 
 # Uplinks to the spines. No IP addresses: BGP unnumbered (step 2) peers over
-# the automatic IPv6 link-local address. MTU 9216 (fabric_mtu) leaves room for the 50-byte
-# VXLAN header on top of jumbo tenant frames.
+# the automatic IPv6 link-local address. MTU 9216 (fabric_mtu) leaves room for
+# the 50-byte VXLAN header on top of jumbo tenant frames.
 nv set interface swp1 link state up
 nv set interface swp1 link mtu 9216
 nv set interface swp2 link state up
 nv set interface swp2 link mtu 9216
 
 nv config apply -y
+
+# Verify
+nv show interface lo                              # 10.0.0.15/32
+nv show interface --view=brief                    # swp1/swp2 up, MTU 9216
+nv show service lldp neighbor                     # swp1 -> cl-sp-1, swp2 -> cl-sp-2
 
 -------------------------------------------------------------------------------
 Step 2 - Underlay BGP (eBGP unnumbered) + EVPN address family
@@ -69,15 +117,29 @@ Step 2 - Underlay BGP (eBGP unnumbered) + EVPN address family
 #   "BGP requires autonomous-system to be set globally or in the VRF."
 nv set router bgp autonomous-system 65015
 nv set router bgp router-id 10.0.0.15
-nv set router bgp enable on
+nv set router bgp state enabled
+
+# BFD. Since 5.15 a BGP neighbor or peer-group can only use BFD through a
+# named profile - plain "... bfd" fails apply with:
+#   "Config invalid at vrf.default.router.bgp.peer-group.UNDERLAY.bfd:
+#    'profile' is a required property"
+# BFD also has to be on globally. One profile for every BFD-protected session
+# (spine uplinks here, PE links in step 6): 300 ms x 3, the same as the PEs
+# ("bfd interval 300 min_rx 300 multiplier 3") and the 5.4 defaults.
+# Changing the global BFD state restarts FRR - expect the BGP sessions to
+# flap once on this apply.
+nv set router bfd state enabled
+nv set router bfd profile BFD_300X3 detect-multiplier 3
+nv set router bfd profile BFD_300X3 min-rx-interval 300
+nv set router bfd profile BFD_300X3 min-tx-interval 300
 
 # Peer-group shared by both uplinks. "remote-as external" = accept any ASN
 # different from ours (each spine has its own). BFD gives sub-second failure
 # detection. The same session carries IPv4 (loopbacks) and l2vpn-evpn (overlay).
 nv set vrf default router bgp peer-group UNDERLAY remote-as external
-nv set vrf default router bgp peer-group UNDERLAY bfd enable on
-nv set vrf default router bgp peer-group UNDERLAY address-family ipv4-unicast enable on
-nv set vrf default router bgp peer-group UNDERLAY address-family l2vpn-evpn enable on
+nv set vrf default router bgp peer-group UNDERLAY bfd profile BFD_300X3
+nv set vrf default router bgp peer-group UNDERLAY address-family ipv4-unicast state enabled
+nv set vrf default router bgp peer-group UNDERLAY address-family l2vpn-evpn state enabled
 
 # Neighbors are interfaces, not IPs (unnumbered).
 nv set vrf default router bgp neighbor swp1 type unnumbered
@@ -88,9 +150,9 @@ nv set vrf default router bgp neighbor swp2 peer-group UNDERLAY
 # Advertise our loopback; install up to 2 equal-cost paths (one per spine).
 nv set vrf default router bgp address-family ipv4-unicast network 10.0.0.15/32
 nv set vrf default router bgp address-family ipv4-unicast multipaths ebgp 2
-nv set vrf default router bgp address-family l2vpn-evpn enable on
+nv set vrf default router bgp address-family l2vpn-evpn state enabled
 
-nv set vrf default router bgp enable on
+nv set vrf default router bgp state enabled
 
 nv config apply -y
 
@@ -98,25 +160,27 @@ nv config apply -y
 nv show vrf default router bgp neighbor           # swp1, swp2 established
 sudo vtysh -c "show bgp summary"
 sudo vtysh -c "show bgp l2vpn evpn summary"       # EVPN AF up (0 routes yet is fine)
-ip route show 10.0.0.12/32                        # 2 nexthops (once cl-lf-2 is up)
-ping -c3 -I lo 10.0.0.1                           # spine loopback reachable
-
-
+ip route show 10.0.0.11/32                        # 2 nexthops (once cl-lf-1 is up)
+# Source the ping from the loopback ADDRESS. "-I lo" binds the socket to the
+# lo device, so the echo is never routed and every such ping fails.
+ping -c3 -I 10.0.0.15 10.0.0.1                     # spine loopback reachable
+nv show router bfd profile BFD_300X3              # 3 x 300/300 ms
+nv show vrf default router bgp peer-group UNDERLAY bfd   # profile BFD_300X3
+sudo vtysh -c "show bfd peers brief"              # swp1/swp2 sessions up
 
 -------------------------------------------------------------------------------
 Step 3 - VXLAN tunnel endpoint (VTEP)
 -------------------------------------------------------------------------------
 # Turns on EVPN and VXLAN and sources all tunnels from the loopback. No VNIs yet.
-# 'nv set evpn enable on' is required: without it no VNI or L3 VNI is created.
-nv set evpn enable on
-nv set nve vxlan enable on
+# 'nv set evpn state enabled' is required: without it no VNI or L3 VNI is created.
+nv set evpn state enabled
+nv set nve vxlan state enabled
 nv set nve vxlan source address 10.0.0.15
 
 nv config apply -y
 
 # Verify
-nv show nve vxlan                                 # enabled, source 10.0.0.11
-
+nv show nve vxlan                                 # enabled, source 10.0.0.15
 
 -------------------------------------------------------------------------------
 Step 4 - Tenant VRF and L3 VNI (symmetric IRB)
@@ -125,32 +189,23 @@ Step 4 - Tenant VRF and L3 VNI (symmetric IRB)
 # networks) crosses the fabric in this VNI.
 
 # 4a - Global BGP identity (same lines as step 2, repeated so this step works
-# on its own). BGP in TENANT_A needs an ASN set globally; a switch configured
-# from the older sample only has it under "vrf default" and fails with:
-#   "BGP requires autonomous-system to be set globally or in the VRF."
-# Already set? Re-setting the same value is a no-op.
+# on its own). Already set? Re-setting the same value is a no-op.
 nv set router bgp autonomous-system 65015
 nv set router bgp router-id 10.0.0.15
-nv set router bgp enable on
+nv set router bgp state enabled
 
-# 4b - Remove the hand-made L3 VNI mapping left by the older sample (see 4d).
-# If they were never configured, NVUE has nothing to remove - any message
-# printed here can be ignored.
-nv unset bridge domain br_default vlan 100
-nv unset interface vlan100
-
-# 4c - BGP instance inside the vrf (inherits ASN/router-id from 4a).
+# 4b - BGP instance inside the vrf (inherits ASN/router-id from 4a).
 # "redistribute connected" turns the tenant subnets into EVPN type-5 routes.
-nv set vrf TENANT_A router bgp enable on
-nv set vrf TENANT_A router bgp address-family ipv4-unicast enable on
-nv set vrf TENANT_A router bgp address-family ipv4-unicast redistribute connected enable on
-nv set vrf TENANT_A router bgp address-family l2vpn-evpn enable on
+nv set vrf TENANT_A router bgp state enabled
+nv set vrf TENANT_A router bgp address-family ipv4-unicast state enabled
+nv set vrf TENANT_A router bgp address-family ipv4-unicast redistribute connected state enabled
+nv set vrf TENANT_A router bgp address-family l2vpn-evpn state enabled
 
-# 4c-2 - ECMP inside the vrf. The WAN default route arrives as type-5 from
-# both border leafs (and on a border leaf from both PEs), each from a
-# different ASN - the AS paths never match, so BGP needs aspath-ignore to
-# install both.
-nv set vrf TENANT_A router bgp path-selection multipath aspath-ignore on
+# 4c - ECMP inside the vrf. The WAN default route arrives as type-5 from
+# both border leafs (and on a border leaf from both PEs). Both PEs are now
+# AS 65500, but the other border leaf's copy comes with a different AS
+# path, so BGP still needs aspath-ignore to install both.
+nv set vrf TENANT_A router bgp path-selection multipath aspath-ignore enabled
 nv set vrf TENANT_A router bgp address-family ipv4-unicast multipaths ebgp 2
 
 # 4d - Bind the L3 VNI to the vrf. NVUE creates the VLAN 100 -> VNI 10100 mapping
@@ -158,65 +213,83 @@ nv set vrf TENANT_A router bgp address-family ipv4-unicast multipaths ebgp 2
 # also add "nv set bridge domain br_default vlan 100 vni 10100" or an
 # "interface vlan100" by hand - apply then fails with:
 #   "VNI 10100 configured for bridge br_default already in use."
-nv set vrf TENANT_A evpn enable on
+nv set vrf TENANT_A evpn state enabled
 nv set vrf TENANT_A evpn vlan 100
 nv set vrf TENANT_A evpn vni 10100
+
+nv config diff -o commands
+nv config apply -y
+
+# Verify
+nv show vrf TENANT_A evpn                         # L3 VNI 10100, router MAC
+sudo vtysh -c "show vrf vni"                      # TENANT_A 10100 ... Up
+nv show evpn vni                                  # 10100 listed as L3
 
 -------------------------------------------------------------------------------
 Step 5 - L2 VNIs and distributed anycast gateways (L2 extension)
 -------------------------------------------------------------------------------
 # Same VLANs, VNIs, gateway IPs and VRR MACs as every other leaf, so the
 # border leaf is a full member of each stretched L2 segment and an anycast
-# gateway for each subnet.
+# gateway for each subnet. Note the 5.16 paths: "vrf" sits directly under the
+# interface and the gateway is under "ipv4 vrr".
 
 # WEB - VLAN 10 / VNI 10010
 nv set bridge domain br_default vlan 10 vni 10010
 nv set interface vlan10 type svi
 nv set interface vlan10 vlan 10
-nv set interface vlan10 ip vrf TENANT_A
-nv set interface vlan10 ip vrr enable on
-nv set interface vlan10 ip vrr address 10.20.10.254/24
-nv set interface vlan10 ip vrr mac-address 44:38:39:ff:00:01
+nv set interface vlan10 vrf TENANT_A
+nv set interface vlan10 ipv4 vrr state enabled
+nv set interface vlan10 ipv4 vrr address 10.20.10.254/24
+nv set interface vlan10 ipv4 vrr mac-address 44:38:39:ff:00:01
 
 # APP - VLAN 20 / VNI 10020
 nv set bridge domain br_default vlan 20 vni 10020
 nv set interface vlan20 type svi
 nv set interface vlan20 vlan 20
-nv set interface vlan20 ip vrf TENANT_A
-nv set interface vlan20 ip vrr enable on
-nv set interface vlan20 ip vrr address 10.20.20.254/24
-nv set interface vlan20 ip vrr mac-address 44:38:39:ff:00:01
+nv set interface vlan20 vrf TENANT_A
+nv set interface vlan20 ipv4 vrr state enabled
+nv set interface vlan20 ipv4 vrr address 10.20.20.254/24
+nv set interface vlan20 ipv4 vrr mac-address 44:38:39:ff:00:01
 
 # DB - VLAN 30 / VNI 10030
 nv set bridge domain br_default vlan 30 vni 10030
 nv set interface vlan30 type svi
 nv set interface vlan30 vlan 30
-nv set interface vlan30 ip vrf TENANT_A
-nv set interface vlan30 ip vrr enable on
-nv set interface vlan30 ip vrr address 10.20.30.254/24
-nv set interface vlan30 ip vrr mac-address 44:38:39:ff:00:01
+nv set interface vlan30 vrf TENANT_A
+nv set interface vlan30 ipv4 vrr state enabled
+nv set interface vlan30 ipv4 vrr address 10.20.30.254/24
+nv set interface vlan30 ipv4 vrr mac-address 44:38:39:ff:00:01
+
+# DCI_STRETCH - VLAN 50 / VNI 10050. L2 only (no SVI): the one segment that
+# is stretched to the Arista site (PC10 on cl-lf-1 <-> PC9 on arista-lf-1).
+# The route target is pinned to <vni>:<vni> because the two sites use
+# different ASNs, so the auto-derived RTs (<asn>:<vni>) would never match.
+# The DCI EVPN filter in step 7 matches on this RT.
+nv set bridge domain br_default vlan 50 vni 10050
+nv set evpn vni 10050 route-target both 10050:10050
 
 nv config apply -y
 
 # Verify
-nv show bridge domain br_default vlan             # 10/20/30 -> VNIs
-nv show evpn vni                                  # 10010/10020/10030 L2 + 10100 L3
-nv show interface vlan10 ip vrr                   # 10.20.10.254/24
+nv show bridge domain br_default vlan             # 10/20/30/50 -> VNIs
+nv show evpn vni                                  # 10010/10020/10030/10050 L2 + 10100 L3
+nv show evpn vni 10050                            # RT 10050:10050 import + export
+nv show interface vlan10                          # vrr 10.20.10.254/24
 sudo vtysh -c "show bgp l2vpn evpn route type multicast"   # type-3 from all leafs
 sudo vtysh -c "show evpn vni 10010"               # remote VTEPs
 ip route show vrf TENANT_A
 
 -------------------------------------------------------------------------------
-Step 6 - Border gateway: VRF-lite eBGP to PE1 and PE2 (L3 extension to WAN)
+Step 6 - Phase 2: VRF-lite eBGP to PE1 and PE2 (tenant L3VPN to the Arista site)
 -------------------------------------------------------------------------------
 # swp3 (PE1) and swp4 (PE2) are routed ports in TENANT_A with numbered /30s.
-# The PEs are outside the unnumbered underlay, so these are numbered eBGP
-# sessions inside the tenant vrf. MTU 9216 (jumbo, same as the fabric) for the
-# multi-site Cumulus <-> Arista path - the PE interfaces must match.
+# On the PEs they sit in vrf TENANT (RT 65500:100), which the MPLS backbone
+# carries as VPNv4 to PE3/PE4 and the Arista border leafs.
 #
 # Policy in one line: accept ONLY the default route from the PEs, advertise
 # ONLY the tenant summary 10.20.0.0/16 to them, and load-share (ECMP) both
-# ways.
+# ways. The Arista site does the same with 10.10.0.0/16, so the two sites
+# reach each other via the PEs' default route.
 
 # 6a - Tenant summary. Built from the connected tenant /24s (the vlan10/20/30
 # SVIs from step 5), so it is always present on a border leaf. Deliberately
@@ -230,68 +303,71 @@ nv set router policy prefix-list DEFAULT_ROUTE rule 10 action permit
 nv set router policy prefix-list TENANT_SUMMARY rule 10 match 10.20.0.0/16
 nv set router policy prefix-list TENANT_SUMMARY rule 10 action permit
 
+# 5.16: a route-map rule that matches an ip-prefix-list also needs
+# "match type ipv4" - without it apply fails with:
+#   "Config invalid at router.policy.route-map.WAN_IN.rule.10.match:
+#    Match type is required"
+#
 # To the PEs: the summary only. Rule 20 denies everything else (the /24s,
 # /32 host routes, the WAN /30s, and the default route learned from the
 # other PE - so the fabric never becomes a transit path between PE1 and PE2).
+nv set router policy route-map WAN_OUT rule 10 match type ipv4
 nv set router policy route-map WAN_OUT rule 10 match ip-prefix-list TENANT_SUMMARY
 nv set router policy route-map WAN_OUT rule 10 action permit
 nv set router policy route-map WAN_OUT rule 20 action deny
 
 # From the PEs: the default route only.
+nv set router policy route-map WAN_IN rule 10 match type ipv4
 nv set router policy route-map WAN_IN rule 10 match ip-prefix-list DEFAULT_ROUTE
 nv set router policy route-map WAN_IN rule 10 action permit
 nv set router policy route-map WAN_IN rule 20 action deny
 
-# Only if you applied the earlier version of this guide (per-/24 policy):
-#   nv unset router policy prefix-list TENANT_SUBNETS
-
-# 6c - PE-facing links and eBGP sessions
+# 6c - PE-facing links and eBGP sessions. MTU 2000 to match the PE side.
+# BFD uses the BFD_300X3 profile from step 2 (matches the PE timers).
 # PE1 - swp3
 nv set interface swp3 description "cl-bl-lf-1 -> PE1 (WAN/MPLS edge)"
 nv set interface swp3 link state up
-nv set interface swp3 link mtu 9216
-nv set interface swp3 ip address 192.168.100.1/30
-nv set interface swp3 ip vrf TENANT_A
-
+nv set interface swp3 link mtu 2000
+nv set interface swp3 ipv4 address 192.168.100.1/30
+nv set interface swp3 vrf TENANT_A
 nv set vrf TENANT_A router bgp neighbor 192.168.100.2 type numbered
-nv set vrf TENANT_A router bgp neighbor 192.168.100.2 remote-as 65101
+nv set vrf TENANT_A router bgp neighbor 192.168.100.2 remote-as 65500
 nv set vrf TENANT_A router bgp neighbor 192.168.100.2 description PE1
-nv set vrf TENANT_A router bgp neighbor 192.168.100.2 bfd enable on
-nv set vrf TENANT_A router bgp neighbor 192.168.100.2 address-family ipv4-unicast enable on
+nv set vrf TENANT_A router bgp neighbor 192.168.100.2 bfd profile BFD_300X3
+nv set vrf TENANT_A router bgp neighbor 192.168.100.2 address-family ipv4-unicast state enabled
 nv set vrf TENANT_A router bgp neighbor 192.168.100.2 address-family ipv4-unicast policy inbound route-map WAN_IN
 nv set vrf TENANT_A router bgp neighbor 192.168.100.2 address-family ipv4-unicast policy outbound route-map WAN_OUT
 
 # PE2 - swp4
 nv set interface swp4 description "cl-bl-lf-1 -> PE2 (WAN/MPLS edge)"
 nv set interface swp4 link state up
-nv set interface swp4 link mtu 9216
-nv set interface swp4 ip address 192.168.100.5/30
-nv set interface swp4 ip vrf TENANT_A
-
+nv set interface swp4 link mtu 2000
+nv set interface swp4 ipv4 address 192.168.100.5/30
+nv set interface swp4 vrf TENANT_A
 nv set vrf TENANT_A router bgp neighbor 192.168.100.6 type numbered
-nv set vrf TENANT_A router bgp neighbor 192.168.100.6 remote-as 65102
+nv set vrf TENANT_A router bgp neighbor 192.168.100.6 remote-as 65500
 nv set vrf TENANT_A router bgp neighbor 192.168.100.6 description PE2
-nv set vrf TENANT_A router bgp neighbor 192.168.100.6 bfd enable on
-nv set vrf TENANT_A router bgp neighbor 192.168.100.6 address-family ipv4-unicast enable on
+nv set vrf TENANT_A router bgp neighbor 192.168.100.6 bfd profile BFD_300X3
+nv set vrf TENANT_A router bgp neighbor 192.168.100.6 address-family ipv4-unicast state enabled
 nv set vrf TENANT_A router bgp neighbor 192.168.100.6 address-family ipv4-unicast policy inbound route-map WAN_IN
 nv set vrf TENANT_A router bgp neighbor 192.168.100.6 address-family ipv4-unicast policy outbound route-map WAN_OUT
 
 # 6d - Re-advertise the default route into EVPN as type-5 (next-hop = this
 # VTEP), so every other leaf gets two ECMP exits - one per border leaf.
 # ECMP across PE1 + PE2 on this box comes from the vrf multipath lines in
-# step 4c-2.
-nv set vrf TENANT_A router bgp address-family ipv4-unicast route-export to-evpn enable on
+# step 4c.
+nv set vrf TENANT_A router bgp address-family ipv4-unicast route-export to-evpn state enabled
 
 nv config diff -o commands
 nv config apply -y
 
 # Verify - sessions
-nv show interface swp3                            # up, 192.168.100.1/30, vrf TENANT_A
-nv show interface swp4                            # up, 192.168.100.5/30, vrf TENANT_A
+nv show interface swp3                            # up, 192.168.100.1/30, vrf TENANT_A, MTU 2000
+nv show interface swp4                            # up, 192.168.100.5/30, vrf TENANT_A, MTU 2000
 sudo ip vrf exec TENANT_A ping -c3 192.168.100.2         # PE1
 sudo ip vrf exec TENANT_A ping -c3 192.168.100.6         # PE2
 nv show vrf TENANT_A router bgp neighbor          # 192.168.100.2 and .6 established
-sudo vtysh -c "show bfd vrf TENANT_A peers brief"
+sudo vtysh -c "show bfd vrf TENANT_A peers brief"     # .2 and .6 up, 300 ms x 3
 
 # Verify - policy
 sudo vtysh -c "show bgp vrf TENANT_A ipv4 unicast neighbors 192.168.100.2 routes"              # 0.0.0.0/0 only
@@ -306,27 +382,157 @@ sudo vtysh -c "show bgp l2vpn evpn route type prefix" | grep -B1 -A3 "0.0.0.0"  
 
 # Verify - on a normal leaf (cl-lf-1)
 #   ip route show vrf TENANT_A default            # 2 nexthops: via 10.0.0.15 and 10.0.0.16 (vlan100 onlink)
+#   sudo ip vrf exec TENANT_A ping -c3 -I 10.20.10.254 10.10.10.254   # Arista site anycast gateway
 
 -------------------------------------------------------------------------------
-Step 7 - SNMP monitoring (SNMPv2c, read-only)
+Step 7 - Phase 3: multisite VXLAN (DCI underlay + EVPN to the Arista site)
+-------------------------------------------------------------------------------
+# Two parts, both in the default vrf:
+#
+#   7a-7c  DCI underlay. A dot1q 200 subinterface per PE (PE vrf DCI,
+#          RT 65500:200) swaps underlay loopbacks with the Arista site:
+#          this site's 10.0.0.x/32 VTEPs out, the Arista site's 10.255.x.x/32
+#          in. The spines relay the Arista /32s to every leaf, so cl-lf-1..4
+#          can build tunnels straight to the Arista leaf VTEPs.
+#   7d-7e  Overlay. eBGP multihop EVPN, loopback to loopback, to both Arista
+#          border leafs, filtered to the stretched VNI's route target.
+#          Next hops are left unchanged, so a type-2/3 route from cl-lf-1
+#          still points at 10.0.0.11 when it reaches arista-lf-1 - leaf to
+#          leaf tunnels, the border leafs only relay control plane.
+
+# 7a - DCI underlay policy. /32s only (min = max = 32).
+nv set router policy prefix-list DCI_LOCAL rule 10 match 10.0.0.0/24 min-prefix-len 32
+nv set router policy prefix-list DCI_LOCAL rule 10 match 10.0.0.0/24 max-prefix-len 32
+nv set router policy prefix-list DCI_LOCAL rule 10 action permit
+nv set router policy prefix-list DCI_REMOTE rule 10 match 10.255.0.0/16 min-prefix-len 32
+nv set router policy prefix-list DCI_REMOTE rule 10 match 10.255.0.0/16 max-prefix-len 32
+nv set router policy prefix-list DCI_REMOTE rule 10 action permit
+nv set router policy route-map DCI_OUT rule 10 match type ipv4
+nv set router policy route-map DCI_OUT rule 10 match ip-prefix-list DCI_LOCAL
+nv set router policy route-map DCI_OUT rule 10 action permit
+nv set router policy route-map DCI_OUT rule 20 action deny
+nv set router policy route-map DCI_IN rule 10 match type ipv4
+nv set router policy route-map DCI_IN rule 10 match ip-prefix-list DCI_REMOTE
+nv set router policy route-map DCI_IN rule 10 action permit
+nv set router policy route-map DCI_IN rule 20 action deny
+
+# 7b - DCI EVPN policy: only routes carrying a stretched VNI's route target
+# cross between the sites. The site-local VNIs (10010/10020/10030 exist on
+# both sites with different subnets) and each site's type-5 routes stay home.
+nv set router policy ext-community-list DCI_STRETCHED rule 10 ext-community rt 10050:10050
+nv set router policy ext-community-list DCI_STRETCHED rule 10 action permit
+nv set router policy route-map DCI_EVPN_FILTER rule 10 match ext-community-list DCI_STRETCHED
+nv set router policy route-map DCI_EVPN_FILTER rule 10 action permit
+nv set router policy route-map DCI_EVPN_FILTER rule 20 action deny
+
+# 7c - DCI subinterfaces and sessions to the PEs (default vrf, IPv4 only -
+# EVPN is turned off on these sessions so the PEs never see overlay routes).
+# PE1 - swp3.200
+nv set interface swp3.200 type sub
+nv set interface swp3.200 base-interface swp3
+nv set interface swp3.200 vlan 200
+nv set interface swp3.200 description "cl-bl-lf-1 -> PE1 (WAN/MPLS edge) DCI"
+nv set interface swp3.200 link mtu 2000
+nv set interface swp3.200 ipv4 address 192.168.110.1/30
+nv set vrf default router bgp neighbor 192.168.110.2 type numbered
+nv set vrf default router bgp neighbor 192.168.110.2 remote-as 65500
+nv set vrf default router bgp neighbor 192.168.110.2 description PE1-DCI
+nv set vrf default router bgp neighbor 192.168.110.2 address-family ipv4-unicast state enabled
+nv set vrf default router bgp neighbor 192.168.110.2 address-family ipv4-unicast policy inbound route-map DCI_IN
+nv set vrf default router bgp neighbor 192.168.110.2 address-family ipv4-unicast policy outbound route-map DCI_OUT
+nv set vrf default router bgp neighbor 192.168.110.2 address-family l2vpn-evpn state disabled
+
+# PE2 - swp4.200
+nv set interface swp4.200 type sub
+nv set interface swp4.200 base-interface swp4
+nv set interface swp4.200 vlan 200
+nv set interface swp4.200 description "cl-bl-lf-1 -> PE2 (WAN/MPLS edge) DCI"
+nv set interface swp4.200 link mtu 2000
+nv set interface swp4.200 ipv4 address 192.168.110.5/30
+nv set vrf default router bgp neighbor 192.168.110.6 type numbered
+nv set vrf default router bgp neighbor 192.168.110.6 remote-as 65500
+nv set vrf default router bgp neighbor 192.168.110.6 description PE2-DCI
+nv set vrf default router bgp neighbor 192.168.110.6 address-family ipv4-unicast state enabled
+nv set vrf default router bgp neighbor 192.168.110.6 address-family ipv4-unicast policy inbound route-map DCI_IN
+nv set vrf default router bgp neighbor 192.168.110.6 address-family ipv4-unicast policy outbound route-map DCI_OUT
+nv set vrf default router bgp neighbor 192.168.110.6 address-family l2vpn-evpn state disabled
+
+nv config diff -o commands
+nv config apply -y
+
+# Verify - DCI underlay
+nv show interface swp3.200                        # up, 192.168.110.1/30, vlan 200
+sudo ping -c3 192.168.110.2                             # PE1 vrf DCI
+sudo ping -c3 192.168.110.6                             # PE2 vrf DCI
+sudo vtysh -c "show bgp ipv4 unicast neighbors 192.168.110.2 advertised-routes"   # 10.0.0.x/32 only
+sudo vtysh -c "show bgp ipv4 unicast neighbors 192.168.110.2 routes"              # 10.255.x.x/32 only
+ip route show 10.255.0.13                         # 2 nexthops (PE1 + PE2)
+ping -c3 -I 10.0.0.15 10.255.0.13                        # arista-bl-lf-1 loopback across the DCI
+ping -c3 -M do -s 1972 -I 10.0.0.15 10.255.0.13          # 2000-byte packet, DF set - WAN MTU check
+
+# 7d - EVPN multihop sessions to the Arista border leafs. Loopback to
+# loopback (update-source lo), TTL 10 to cross PE + P hops. IPv4 off: the
+# loopbacks themselves are learned over the DCI sessions in 7c.
+nv set vrf default router bgp neighbor 10.255.0.13 type numbered
+nv set vrf default router bgp neighbor 10.255.0.13 remote-as 65103
+nv set vrf default router bgp neighbor 10.255.0.13 description arista-bl-lf-1
+nv set vrf default router bgp neighbor 10.255.0.13 multihop-ttl 10
+nv set vrf default router bgp neighbor 10.255.0.13 update-source lo
+nv set vrf default router bgp neighbor 10.255.0.13 address-family ipv4-unicast state disabled
+nv set vrf default router bgp neighbor 10.255.0.13 address-family l2vpn-evpn state enabled
+nv set vrf default router bgp neighbor 10.255.0.13 address-family l2vpn-evpn policy inbound route-map DCI_EVPN_FILTER
+nv set vrf default router bgp neighbor 10.255.0.13 address-family l2vpn-evpn policy outbound route-map DCI_EVPN_FILTER
+
+nv set vrf default router bgp neighbor 10.255.0.14 type numbered
+nv set vrf default router bgp neighbor 10.255.0.14 remote-as 65104
+nv set vrf default router bgp neighbor 10.255.0.14 description arista-bl-lf-2
+nv set vrf default router bgp neighbor 10.255.0.14 multihop-ttl 10
+nv set vrf default router bgp neighbor 10.255.0.14 update-source lo
+nv set vrf default router bgp neighbor 10.255.0.14 address-family ipv4-unicast state disabled
+nv set vrf default router bgp neighbor 10.255.0.14 address-family l2vpn-evpn state enabled
+nv set vrf default router bgp neighbor 10.255.0.14 address-family l2vpn-evpn policy inbound route-map DCI_EVPN_FILTER
+nv set vrf default router bgp neighbor 10.255.0.14 address-family l2vpn-evpn policy outbound route-map DCI_EVPN_FILTER
+
+# 7e - Next hop unchanged towards the Arista site: NVUE's default
+# next-hop-setting "auto" leaves L2VPN-EVPN next hops alone (FRR's native
+# behaviour for that AFI), so nothing extra is needed here. The Arista side
+# sets "next-hop-unchanged" on its DCI_EVPN peer group.
+
+nv config diff -o commands
+nv config apply -y
+
+# Verify - DCI EVPN
+nv show vrf default router bgp neighbor           # 10.255.0.13 and .14 established
+sudo vtysh -c "show bgp l2vpn evpn summary"       # both Arista BLs, few prefixes (VNI 10050 only)
+sudo vtysh -c "show bgp l2vpn evpn neighbors 10.255.0.13 advertised-routes"   # RT 10050:10050 only
+sudo vtysh -c "show bgp l2vpn evpn route vni 10050 type multicast"           # 10.255.x VTEPs listed
+sudo vtysh -c "show evpn vni 10050"               # remote VTEPs include the Arista leafs
+
+# Verify - end to end (from PC10 on cl-lf-1 swp5, 10.50.50.10/24)
+#   ping 10.50.50.9                               # PC9 on arista-lf-1 Et7
+#   then on cl-lf-1: sudo vtysh -c "show evpn mac vni 10050"   # PC9's MAC via an Arista VTEP
+
+-------------------------------------------------------------------------------
+Step 8 - SNMP monitoring (SNMPv2c, read-only)
 -------------------------------------------------------------------------------
 # Lets the Prometheus SNMP exporter on the Kubernetes cluster poll this switch
 # (interface counters etc.). Read-only community, answered only to the management
 # network, on the mgmt VRF (where eth0 lives). SNMPv2c sends the community in
 # clear text - acceptable for this lab, not for production.
-nv set service snmp-server enable on
-nv set service snmp-server listening-address all vrf mgmt
-nv set service snmp-server readonly-community cl-fabric-ro access 192.168.122.0/24
-nv set service snmp-server system-location "GNS3 lab - Multisite VXLAN fabric"
+# 5.16: snmp-server moved from "service" to "system".
+nv set system snmp-server state enabled
+nv set system snmp-server listening-address all vrf mgmt
+nv set system snmp-server readonly-community cl-fabric-ro access 192.168.122.0/24
+nv set system snmp-server system-location "GNS3 lab - Multisite VXLAN fabric"
 
 nv config apply -y
 
 # Verify (from this switch / from your workstation)
-nv show service snmp-server
+nv show system snmp-server
 snmpwalk -v2c -c cl-fabric-ro 192.168.122.38 1.3.6.1.2.1.1.5.0   # sysName = cl-bl-lf-1
 
 -------------------------------------------------------------------------------
-Step 8 - NVUE REST API (read-only, for BGP session monitoring)
+Step 9 - NVUE REST API (read-only, for BGP session monitoring)
 -------------------------------------------------------------------------------
 # SNMP cannot report the BGP sessions here (BGP unnumbered peers are missing from
 # FRR's BGP4-MIB peer table), so the Prometheus JSON exporter reads them from the
@@ -335,21 +541,137 @@ Step 8 - NVUE REST API (read-only, for BGP session monitoring)
 # (nvue_api_password) - generate your own with: openssl passwd -6
 nv set system aaa user monitor role nvue-monitor
 nv set system aaa user monitor hashed-password '$6$fabricmon$ZBPcdnLwQSzXlIb8BajMVLICU2Yf4D0ZZg1kHYiCSMt8O4dUjBZMruZlf4EW2p8FyadbWuJDJ9tI1HvIwNj0p/'
-nv set system aaa user monitor enable on
+nv set system aaa user monitor state enabled
 
 nv config apply -y
 
-# Cumulus 5.4 ships the API's nginx site disabled and bound to localhost. Enable it
-# on all addresses (HTTPS :8765, answers on the mgmt VRF) - OS-level, not NVUE:
-sudo ln -sf /etc/nginx/sites-available/nvue.conf /etc/nginx/sites-enabled/nvue.conf
-sudo sed -i 's/listen localhost:8765 ssl;/listen [::]:8765 ipv6only=off ssl;/' /etc/nginx/sites-available/nvue.conf
-sudo systemctl restart nginx
+# Is the API already reachable from outside? Check before touching nginx -
+# 5.4 ships it disabled and bound to localhost, newer releases may not.
+sudo ss -ltnp | grep 8765                         # want *:8765 or [::]:8765, not 127.0.0.1
+ls /etc/nginx/sites-available/ /etc/nginx/sites-enabled/
+
+# Only if it is bound to localhost and the 5.4-style nvue.conf exists
+# (OS-level, not NVUE):
+#   sudo ln -sf /etc/nginx/sites-available/nvue.conf /etc/nginx/sites-enabled/nvue.conf
+#   sudo sed -i 's/listen localhost:8765 ssl;/listen [::]:8765 ipv6only=off ssl;/' /etc/nginx/sites-available/nvue.conf
+#   sudo systemctl restart nginx
 
 # Verify (from this switch / from your workstation)
 curl -sk -u monitor:Fabric-Mon-ro1 https://192.168.122.38:8765/nvue_v1/vrf/default/router/bgp/neighbor | head -20
 
 -------------------------------------------------------------------------------
-Step 9 - Save
+Step 10 - NTP, DNS and banners
+-------------------------------------------------------------------------------
+# NTP (chrony) and DNS (CoreDNS) run on the Kubernetes cluster (kubernetes/,
+# --tags netsvc) and are reached through the management VRF:
+#   NTP 192.168.122.65   DNS 192.168.122.64 (authoritative for lab.internal)
+# 5.16 syntax - NOT the "service ntp mgmt ..." / "service dns mgmt ..." lines
+# of cl_dns_ntp_sample_config.txt (those are 5.4): NTP and DNS sit under
+# "system", the NTP VRF is its own attribute, iburst takes "enabled".
+
+# Remove any server ZTP or the factory image left behind first, e.g.:
+nv config show -o commands | grep -E "system (ntp|dns)"
+#   nv unset system ntp server <old-server>
+
+# iburst: 4 quick queries at start, so the first sync takes seconds, not minutes.
+nv set system ntp vrf mgmt
+nv set system ntp server 192.168.122.65 iburst enabled
+nv set system dns server 192.168.122.64
+
+# pre-login banner (/etc/issue.net, sshd "Banner"), same text as the Arista fabric.
+nv set system message pre-login "Authorized access only. Activity on this device is monitored and logged."
+
+# post-login MOTD. "nv set" rejects a value with newlines, so the multi-line
+# MOTD goes in with "nv config patch" (same YAML as "nv config diff" prints).
+cat > /tmp/nv_motd.yaml <<'MOTD'
+- set:
+    system:
+      message:
+        post-login: |
+          ================================================================================
+            cl-bl-lf-1  |  Border leaf  |  Multisite VXLAN EVPN fabric (lab)
+            Mgmt: 192.168.122.38 (vrf mgmt)  |  ASN 65015  |  VTEP 10.0.0.15
+          --------------------------------------------------------------------------------
+            Config is managed by Ansible (cumulus/site.yml) - avoid manual changes;
+            review with "nv config diff" before "nv config apply".
+          ================================================================================
+MOTD
+nv config patch /tmp/nv_motd.yaml
+rm -f /tmp/nv_motd.yaml
+
+nv config diff -o commands                        # only the NTP, DNS and message lines
+nv config apply -y
+
+# Verify (give NTP 1-2 min to select the server)
+nv show system ntp                                # vrf mgmt, server 192.168.122.65
+nv show system dns
+sudo ip vrf exec mgmt chronyc sources 2>/dev/null || sudo ip vrf exec mgmt ntpq -pn
+#   "^*" (chrony) or "*" (ntpq) in front of 192.168.122.65 = selected source
+cat /etc/resolv.conf                              # nameserver 192.168.122.64
+sudo ip vrf exec mgmt dig +short arista-bl-lf-1.lab.internal   # 192.168.122.26
+cat /etc/motd /etc/issue.net
+
+-------------------------------------------------------------------------------
+Step 11 - TACACS+ client (last, with a rollback timer)
+-------------------------------------------------------------------------------
+# Server: tac_plus-ng on the Kubernetes cluster, 192.168.122.63:49 (--tags
+# tacacs), through the mgmt VRF. Same server users as the rest of the fabric:
+#   netadmin, vivek  priv-lvl 15 (admin)     netops  priv-lvl 1 (read-only)
+# "cumulus" (Ansible) and "monitor" (REST API) are EXCLUDED, so they keep
+# working if the server is down or rejects them.
+#
+# 5.16 syntax (= roles/cumulus_tacacs 5.10+ branch and the ZTP script). It
+# differs from the 5.4 lines in cl_tacacs_sample_config.txt: servers are keyed
+# by IP with a priority (not "server 1 host"), there is no "tacacs enable",
+# and the order is "authentication order tacacs local".
+#
+# Or let Ansible do this step (asks before installing tacplus-client, applies
+# with the same rollback timer and pauses so you can test):
+#   ansible-playbook tacacs.yml --limit cl-bl-lf-1
+
+# 11a - Pre-checks. Nothing else may be staged (it would be applied - and
+# rolled back - together with TACACS). If ZTP already staged TACACS+ with a
+# timer, "nv config history" shows it; let it roll back or confirm it first.
+nv config diff                                    # must print nothing
+nv config history | head -5
+dpkg -s tacplus-client | grep Status              # NVUE refuses TACACS without it
+#   sudo ip vrf exec mgmt apt-get install -y tacplus-client    # if missing
+sudo ip vrf exec mgmt timeout 3 bash -c '</dev/tcp/192.168.122.63/49' && echo reachable
+
+# 11b - Client config. Replace <TACACS_KEY> with the contents of
+# kubernetes/artifacts/tacacs-key (git-ignored). Keep a second ssh session open.
+nv set system aaa tacacs server 192.168.122.63 priority 5
+nv set system aaa tacacs server 192.168.122.63 port 49
+nv set system aaa tacacs server 192.168.122.63 secret '<TACACS_KEY>'
+nv set system aaa tacacs vrf mgmt
+nv set system aaa tacacs source-ip 192.168.122.38
+nv set system aaa tacacs timeout 5
+nv set system aaa tacacs accounting send-records all
+nv set system aaa tacacs exclude-user cumulus
+nv set system aaa tacacs exclude-user monitor
+nv set system aaa authentication order tacacs local
+
+# 11c - Apply with a 10-minute automatic rollback
+nv config diff -o commands                        # only the tacacs / authentication lines
+nv config apply --confirm 10m -y
+
+# 11d - Test from a SECOND terminal while the timer runs:
+#   ssh netadmin@192.168.122.38      sudo -l works, nv show works
+#   ssh netops@192.168.122.38        no sudo, nv show works
+#   ssh cumulus@192.168.122.38       still works (excluded, local)
+nv show system aaa tacacs                         # server 192.168.122.63, vrf mgmt
+# All good - keep it (cancels the rollback):
+nv config apply --confirm-yes
+# Anything wrong - do nothing (or "nv config apply --confirm-no") and it rolls back.
+
+# 11e - NVUE rights for the TACACS+ accounts. Cumulus maps each priv-level to
+# a local account (tacacs15, tacacs1); a session gets THAT account's groups,
+# so without these "nv show/set/apply" says "You do not have permission".
+sudo usermod -aG nvshow,nvset,nvapply tacacs15
+sudo usermod -aG nvshow tacacs1
+
+-------------------------------------------------------------------------------
+Step 12 - Save
 -------------------------------------------------------------------------------
 nv config save
 nv config show -o commands
@@ -359,34 +681,40 @@ nv config history | head -5
 Notes
 -------------------------------------------------------------------------------
 - Unlike cl-lf-1..4 there are no endpoint access ports in this sample: the
-  border leaf's outside-facing role is the WAN links in step 6. Add access
-  ports as in step 6 of cl-lf-1 if you want test hosts here too.
-- Dual border leafs: cl-bl-lf-2 runs the same step 6 with its own /30s
-  (192.168.101.0/30 to PE1, 192.168.101.4/30 to PE2). Each border leaf exports the
-  default route as type-5 with its own VTEP as next-hop, so cl-lf-1..4 get
-  two ECMP paths and lose nothing if one border leaf, PE or link fails. If a
-  border leaf loses both PEs it still has the other border leaf's default
-  via EVPN (longer AS path, used only as a backup).
-- ECMP towards the fabric is on the PE side. Each PE hears 10.20.0.0/16 from
-  AS 65015 and AS 65016 - different AS paths - so it needs multipath-relax
-  as well as maximum-paths. It must also send the default route. Cisco IOS
-  example for PE1 (PE2: AS 65102, neighbors 192.168.100.5 / 192.168.101.5):
+  border leaf's outside-facing role is the WAN links in steps 6-7. Test hosts
+  for the stretched VNI hang off cl-lf-1 (PC10, swp5, VLAN 50).
+- Dual border leafs: cl-bl-lf-2 runs the same steps 6-7 with its own /30s
+  (tenant 192.168.101.0/30 + 192.168.101.4/30, DCI 192.168.111.0/30 + 192.168.111.4/30). Each
+  border leaf exports the default route as type-5 with its own VTEP as
+  next-hop, so cl-lf-1..4 get two ECMP paths and lose nothing if one border
+  leaf, PE or link fails. Both border leafs peer EVPN with both Arista border
+  leafs (4 multihop sessions in all).
+- The PE side lives in mpls/ (roles/mpls_pe, host_vars/PE1.yml + PE2.yml).
+  This box is on PE1 GigabitEthernet2 and PE2 GigabitEthernet2; each PE port carries
+  vrf TENANT untagged and vrf DCI on .200, MTU 2000, BFD 300 ms x 3.
+  PE1 for this box, as rendered by mpls/render.yml:
 
-    router bgp 65101
-     bgp bestpath as-path multipath-relax
-     address-family ipv4 vrf TENANT_A
+    interface GigabitEthernet2
+     mtu 2000
+     vrf forwarding TENANT
+     ip address 192.168.100.2 255.255.255.252
+     bfd interval 300 min_rx 300 multiplier 3
+    interface GigabitEthernet2.200
+     encapsulation dot1Q 200
+     vrf forwarding DCI
+     ip address 192.168.110.2 255.255.255.252
+    router bgp 65500
+     address-family ipv4 vrf TENANT
       neighbor 192.168.100.1 remote-as 65015
+      neighbor 192.168.100.1 fall-over bfd
       neighbor 192.168.100.1 activate
       neighbor 192.168.100.1 default-originate
-      neighbor 192.168.100.1 fall-over bfd
-      neighbor 192.168.101.1 remote-as 65016
-      neighbor 192.168.101.1 activate
-      neighbor 192.168.101.1 default-originate
-      neighbor 192.168.101.1 fall-over bfd
-      maximum-paths 2
+     address-family ipv4 vrf DCI
+      neighbor 192.168.110.1 remote-as 65015
+      neighbor 192.168.110.1 activate
 
-  plus "mtu 9216" and "bfd interval 300 min_rx 300 multiplier 3" on both
-  PE-facing interfaces, and the VRF itself (rd / route-target) for the MPLS backbone.
-  Check with "show ip bgp vpnv4 vrf TENANT_A 10.20.0.0" - two paths, multipath.
+  Check on PE1 with "show bgp vpnv4 unicast vrf TENANT summary" and
+  "show bgp vpnv4 unicast vrf DCI 10.0.0.0/24 longer-prefixes".
 - The spines peer with this box on swp5 (type unnumbered, peer-group
-  UNDERLAY) - see the cl-sp-1/cl-sp-2 samples.
+  UNDERLAY) - see the cl-sp-1/cl-sp-2 samples. The spines run 5.4 and keep
+  the 5.4 syntax.

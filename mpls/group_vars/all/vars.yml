@@ -1,0 +1,57 @@
+---
+ansible_connection: ansible.netcommon.network_cli
+ansible_network_os: cisco.ios.ios
+ansible_user: admin
+ansible_password: "{{ vault_ansible_password }}"
+ansible_become: true
+ansible_become_method: enable
+ansible_become_password: "{{ vault_ansible_password }}"
+
+# ---------------------------------------------------------------- backbone
+backbone_asn: 65500
+ospf_process: 1
+ospf_area: 0
+# Measured, not nominal: the CSR1000v vmxnet3 (DPDK) NICs in GNS3 pass
+# packets up to ~2032 bytes, whatever "mtu" says - bigger frames are dropped
+# silently. So instead of jumbo:
+#   edge_mtu 2000 - the CE handoffs to the border leafs (= wan_mtu in both
+#                   fabrics): the largest IP packet the DCI carries end to end.
+#   core_mtu 2016 - P-P / P-PE links: edge_mtu + up to 4 MPLS labels (VPN +
+#                   LDP = 8 bytes today). At 2000 here a 2000-byte packet from
+#                   a border leaf is refused at the ingress PE ("Frag needed,
+#                   mtu = 1992"). 2016 still fits under the ~2032 NIC limit.
+# A 1500-byte host packet is 1550 with VXLAN and ~1558 with the label stack,
+# so hosts keep MTU 1500 across the DCI.
+edge_mtu: 2000
+core_mtu: 2016
+
+# Every P-P and P-PE link, defined once: both ends are rendered from here.
+# /30s out of 172.16.0.0/24; a = first end, b = second end.
+# Interfaces match the GNS3 cabling (CSR adapter N = GigabitEthernet N+1).
+core_links:
+  - { a: { node: PE1, intf: GigabitEthernet4, ip: 172.16.0.1  }, b: { node: P1,  intf: GigabitEthernet2, ip: 172.16.0.2  } }
+  - { a: { node: PE1, intf: GigabitEthernet5, ip: 172.16.0.5  }, b: { node: P3,  intf: GigabitEthernet2, ip: 172.16.0.6  } }
+  - { a: { node: PE2, intf: GigabitEthernet4, ip: 172.16.0.9  }, b: { node: P1,  intf: GigabitEthernet3, ip: 172.16.0.10 } }
+  - { a: { node: PE2, intf: GigabitEthernet5, ip: 172.16.0.13 }, b: { node: P3,  intf: GigabitEthernet3, ip: 172.16.0.14 } }
+  - { a: { node: P1,  intf: GigabitEthernet4, ip: 172.16.0.17 }, b: { node: P2,  intf: GigabitEthernet2, ip: 172.16.0.18 } }
+  - { a: { node: P1,  intf: GigabitEthernet5, ip: 172.16.0.21 }, b: { node: P3,  intf: GigabitEthernet4, ip: 172.16.0.22 } }
+  - { a: { node: P3,  intf: GigabitEthernet5, ip: 172.16.0.25 }, b: { node: P2,  intf: GigabitEthernet3, ip: 172.16.0.26 } }
+  - { a: { node: P2,  intf: GigabitEthernet4, ip: 172.16.0.29 }, b: { node: PE3, intf: GigabitEthernet2, ip: 172.16.0.30 } }
+  - { a: { node: P2,  intf: GigabitEthernet5, ip: 172.16.0.33 }, b: { node: PE4, intf: GigabitEthernet2, ip: 172.16.0.34 } }
+  - { a: { node: P3,  intf: GigabitEthernet6, ip: 172.16.0.37 }, b: { node: PE4, intf: GigabitEthernet3, ip: 172.16.0.38 } }
+  - { a: { node: P3,  intf: GigabitEthernet7, ip: 172.16.0.41 }, b: { node: PE3, intf: GigabitEthernet3, ip: 172.16.0.42 } }
+core_prefixlen: 30
+
+# ---------------------------------------------------------------- services
+# Two L3VPNs, present on every PE:
+#   TENANT - Phase 2: the fabrics' tenant VRFs (Cumulus TENANT_A, Arista PROD)
+#            route to each other. Each border leaf advertises its site summary
+#            and takes a default route back.
+#   DCI    - Phase 3: underlay transport for the multisite VXLAN. Each border
+#            leaf advertises its site's loopbacks/VTEPs from the default VRF,
+#            so the leafs build VXLAN tunnels straight to the remote site.
+# The two share each PE-border-leaf cable: TENANT untagged, DCI on dot1q dci_vlan.
+pe_vrfs:
+  - { name: TENANT, id: 100, rt: "65500:100" }
+  - { name: DCI,    id: 200, rt: "65500:200" }
+dci_vlan: 200

@@ -3,10 +3,18 @@
 # Turns a leaf into a border gateway. The L2 + L3 EVPN side (spine uplinks,
 # VNIs, anycast gateways, tenant VRF / L3 VNI, vrf ECMP) is already staged by
 # the cumulus_underlay and cumulus_overlay roles, since border_leaf is a child
-# of the leaf group. This adds the WAN side: a numbered eBGP session to each
-# PE router inside the tenant vrf (VRF-lite) that accepts only the default
-# route and advertises only the tenant summary, plus re-export of that
-# default route into EVPN as type-5. A separate "nv config apply" task commits this.
+# of the leaf group. This adds the WAN side towards the MPLS PEs (mpls/):
+#
+#   Phase 2 - tenant VRF-lite: a numbered eBGP session to each PE inside the
+#   tenant vrf that accepts only the default route and advertises only the
+#   tenant summary, plus re-export of that default route into EVPN as type-5.
+#
+#   Phase 3 - multisite VXLAN: a dot1q subinterface per PE in the default vrf
+#   (PE vrf DCI) that swaps underlay loopbacks with the Arista site, and eBGP
+#   multihop EVPN to the Arista border leafs that lets only the stretched
+#   VNIs' routes across, next hops unchanged, so leafs tunnel leaf-to-leaf.
+#
+# A separate "nv config apply" task commits this.
 set -e
 
 # Tenant summary - built from the connected tenant /24s (vlan SVIs exist on
@@ -19,14 +27,23 @@ nv set router policy prefix-list DEFAULT_ROUTE rule 10 action permit
 nv set router policy prefix-list TENANT_SUMMARY rule 10 match {{ tenant_summary }}
 nv set router policy prefix-list TENANT_SUMMARY rule 10 action permit
 
+# 5.10+ needs "match type ipv4" next to an ip-prefix-list match
+# ("Match type is required" otherwise).
+#
 # To the PEs: the tenant summary only. Rule 20 denies everything else
 # explicitly (/24s, /32 host routes, WAN /30s, the default route learned from
 # the other PE - the fabric never becomes transit between PE1 and PE2).
+{% if nv_new_syntax | bool %}
+nv set router policy route-map WAN_OUT rule 10 match type ipv4
+{% endif %}
 nv set router policy route-map WAN_OUT rule 10 match ip-prefix-list TENANT_SUMMARY
 nv set router policy route-map WAN_OUT rule 10 action permit
 nv set router policy route-map WAN_OUT rule 20 action deny
 
 # From the PEs: the default route only.
+{% if nv_new_syntax | bool %}
+nv set router policy route-map WAN_IN rule 10 match type ipv4
+{% endif %}
 nv set router policy route-map WAN_IN rule 10 match ip-prefix-list DEFAULT_ROUTE
 nv set router policy route-map WAN_IN rule 10 action permit
 nv set router policy route-map WAN_IN rule 20 action deny
@@ -34,25 +51,87 @@ nv set router policy route-map WAN_IN rule 20 action deny
 # Leftover from the earlier per-/24 policy - no longer referenced.
 nv unset router policy prefix-list TENANT_SUBNETS 2>/dev/null || true
 
+# DCI underlay policy: this site's loopbacks (= VTEPs) out, the Arista site's in.
+{% for p in dci_local_prefixes %}
+nv set router policy prefix-list DCI_LOCAL rule {{ loop.index * 10 }} match {{ p }} min-prefix-len 32
+nv set router policy prefix-list DCI_LOCAL rule {{ loop.index * 10 }} match {{ p }} max-prefix-len 32
+nv set router policy prefix-list DCI_LOCAL rule {{ loop.index * 10 }} action permit
+{% endfor %}
+{% for p in dci_remote_prefixes %}
+nv set router policy prefix-list DCI_REMOTE rule {{ loop.index * 10 }} match {{ p }} min-prefix-len 32
+nv set router policy prefix-list DCI_REMOTE rule {{ loop.index * 10 }} match {{ p }} max-prefix-len 32
+nv set router policy prefix-list DCI_REMOTE rule {{ loop.index * 10 }} action permit
+{% endfor %}
+{% if nv_new_syntax | bool %}
+nv set router policy route-map DCI_OUT rule 10 match type ipv4
+{% endif %}
+nv set router policy route-map DCI_OUT rule 10 match ip-prefix-list DCI_LOCAL
+nv set router policy route-map DCI_OUT rule 10 action permit
+nv set router policy route-map DCI_OUT rule 20 action deny
+{% if nv_new_syntax | bool %}
+nv set router policy route-map DCI_IN rule 10 match type ipv4
+{% endif %}
+nv set router policy route-map DCI_IN rule 10 match ip-prefix-list DCI_REMOTE
+nv set router policy route-map DCI_IN rule 10 action permit
+nv set router policy route-map DCI_IN rule 20 action deny
+
+# DCI EVPN policy: only routes carrying a stretched VNI's route target cross
+# between the sites - the site-local VNIs (same numbers, different subnets on
+# the two sites) and each site's type-5 routes stay home.
+{% for m in l2_stretched_vnis %}
+nv set router policy ext-community-list DCI_STRETCHED rule {{ loop.index * 10 }} ext-community rt {{ m.vni }}:{{ m.vni }}
+nv set router policy ext-community-list DCI_STRETCHED rule {{ loop.index * 10 }} action permit
+{% endfor %}
+nv set router policy route-map DCI_EVPN_FILTER rule 10 match ext-community-list DCI_STRETCHED
+nv set router policy route-map DCI_EVPN_FILTER rule 10 action permit
+nv set router policy route-map DCI_EVPN_FILTER rule 20 action deny
+
 {% for u in wan_uplinks %}
 # {{ u.description }}
 nv set interface {{ u.interface }} description "{{ u.description }}"
 nv set interface {{ u.interface }} link state up
 nv set interface {{ u.interface }} link mtu {{ wan_mtu }}
-nv set interface {{ u.interface }} ip address {{ u.local_ip }}
-nv set interface {{ u.interface }} ip vrf {{ l3vni.vrf }}
-
+nv set interface {{ u.interface }} {{ nv_ip }} address {{ u.local_ip }}
+nv set interface {{ u.interface }} {{ nv_intf_vrf }} {{ l3vni.vrf }}
 nv set vrf {{ l3vni.vrf }} router bgp neighbor {{ u.peer_ip }} type numbered
 nv set vrf {{ l3vni.vrf }} router bgp neighbor {{ u.peer_ip }} remote-as {{ wan_pe_routers[u.pe].asn }}
 nv set vrf {{ l3vni.vrf }} router bgp neighbor {{ u.peer_ip }} description {{ u.pe }}
-nv set vrf {{ l3vni.vrf }} router bgp neighbor {{ u.peer_ip }} bfd enable on
-nv set vrf {{ l3vni.vrf }} router bgp neighbor {{ u.peer_ip }} address-family ipv4-unicast enable on
+nv set vrf {{ l3vni.vrf }} router bgp neighbor {{ u.peer_ip }} {{ nv_bfd }}
+nv set vrf {{ l3vni.vrf }} router bgp neighbor {{ u.peer_ip }} address-family ipv4-unicast {{ nv_enable }}
 nv set vrf {{ l3vni.vrf }} router bgp neighbor {{ u.peer_ip }} address-family ipv4-unicast policy inbound route-map WAN_IN
 nv set vrf {{ l3vni.vrf }} router bgp neighbor {{ u.peer_ip }} address-family ipv4-unicast policy outbound route-map WAN_OUT
+
+# {{ u.description }} - DCI underlay on {{ u.interface }}.{{ dci_vlan }}, default vrf
+nv set interface {{ u.interface }}.{{ dci_vlan }} type sub
+nv set interface {{ u.interface }}.{{ dci_vlan }} base-interface {{ u.interface }}
+nv set interface {{ u.interface }}.{{ dci_vlan }} vlan {{ dci_vlan }}
+nv set interface {{ u.interface }}.{{ dci_vlan }} description "{{ u.description }} DCI"
+nv set interface {{ u.interface }}.{{ dci_vlan }} link mtu {{ wan_mtu }}
+nv set interface {{ u.interface }}.{{ dci_vlan }} {{ nv_ip }} address {{ u.dci_local_ip }}
+nv set vrf default router bgp neighbor {{ u.dci_peer_ip }} type numbered
+nv set vrf default router bgp neighbor {{ u.dci_peer_ip }} remote-as {{ wan_pe_routers[u.pe].asn }}
+nv set vrf default router bgp neighbor {{ u.dci_peer_ip }} description {{ u.pe }}-DCI
+nv set vrf default router bgp neighbor {{ u.dci_peer_ip }} address-family ipv4-unicast {{ nv_enable }}
+nv set vrf default router bgp neighbor {{ u.dci_peer_ip }} address-family ipv4-unicast policy inbound route-map DCI_IN
+nv set vrf default router bgp neighbor {{ u.dci_peer_ip }} address-family ipv4-unicast policy outbound route-map DCI_OUT
+nv set vrf default router bgp neighbor {{ u.dci_peer_ip }} address-family l2vpn-evpn {{ nv_disable }}
+
+{% endfor %}
+{% for p in dci_evpn_peers %}
+# EVPN to {{ p.name }} (Arista site) - loopback to loopback across the DCI
+nv set vrf default router bgp neighbor {{ p.ip }} type numbered
+nv set vrf default router bgp neighbor {{ p.ip }} remote-as {{ p.asn }}
+nv set vrf default router bgp neighbor {{ p.ip }} description {{ p.name }}
+nv set vrf default router bgp neighbor {{ p.ip }} multihop-ttl 10
+nv set vrf default router bgp neighbor {{ p.ip }} update-source lo
+nv set vrf default router bgp neighbor {{ p.ip }} address-family ipv4-unicast {{ nv_disable }}
+nv set vrf default router bgp neighbor {{ p.ip }} address-family l2vpn-evpn {{ nv_enable }}
+nv set vrf default router bgp neighbor {{ p.ip }} address-family l2vpn-evpn policy inbound route-map DCI_EVPN_FILTER
+nv set vrf default router bgp neighbor {{ p.ip }} address-family l2vpn-evpn policy outbound route-map DCI_EVPN_FILTER
 
 {% endfor %}
 # Re-advertise the default route from the PEs into EVPN as type-5 with this
 # border leaf's VTEP as next-hop, so every other leaf has two ECMP exits
 # (one per border leaf). ECMP across PE1/PE2 here comes from the vrf
 # multipath settings in the cumulus_overlay role.
-nv set vrf {{ l3vni.vrf }} router bgp address-family ipv4-unicast route-export to-evpn enable on
+nv set vrf {{ l3vni.vrf }} router bgp address-family ipv4-unicast route-export to-evpn {{ nv_enable }}

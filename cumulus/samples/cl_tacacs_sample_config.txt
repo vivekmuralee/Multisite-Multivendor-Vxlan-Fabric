@@ -1,8 +1,10 @@
 ===============================================================================
 Hand-apply configuration guide - TACACS+ client (all Cumulus switches)
 ===============================================================================
-Same commands on every switch (cl-sp-1/2, cl-lf-1..4, cl-bl-lf-1/2) except the
-source IP. Server: tac_plus-ng on the Kubernetes cluster, 192.168.122.63:49
+Same commands on every 5.4 switch (cl-sp-1/2, cl-lf-1..4) except the source
+IP. The border leafs cl-bl-lf-1/2 run Cumulus Linux 5.16, where the TACACS+
+syntax is different - use step 11 of cl-bl-lf-1_sample_config.txt /
+cl-bl-lf-2_sample_config.txt there, not the commands below. Server: tac_plus-ng on the Kubernetes cluster, 192.168.122.63:49
 (kubernetes/README.md, --tags tacacs), reached through the management VRF
 (eth0, vrf mgmt). Syntax checked against NVUE on Cumulus Linux 5.4.0
 ("nv set system aaa tacacs -h"); NOT yet applied to any switch.

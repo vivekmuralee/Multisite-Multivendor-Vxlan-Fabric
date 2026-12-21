@@ -25,6 +25,7 @@ The fabrics are interconnected over an MPLS routing backbone running on Cisco IO
 |---|---|
 | [arista/](arista/) | Arista EOS BGP-EVPN VXLAN fabric (Ansible, vault for secrets) |
 | [cumulus/](cumulus/) | Cumulus Linux BGP-EVPN VXLAN fabric (Ansible roles, NVUE samples, runbook) |
+| [mpls/](mpls/) | Cisco IOS-XE MPLS backbone (P/PE): OSPF + LDP core, MP-BGP vpnv4, TENANT (Phase 2) and DCI (Phase 3) VRFs to the border leafs |
 | [kubernetes/](kubernetes/) | HA kubeadm Kubernetes lab cluster with MetalLB, Prometheus and Grafana |
 | [inventory/](inventory/) | Shared inventory |
 
