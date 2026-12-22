@@ -64,6 +64,12 @@ mgmt_intf: GigabitEthernet1
 ntp_server: 192.168.122.65
 dns_server: 192.168.122.64
 dns_domain: lab.internal
+# SNMPv2c read-only for the Prometheus SNMP exporter (kubernetes/, tag snmp). Must match
+# snmp_mpls_community in kubernetes/group_vars/all.yml. Answered only to snmp_allowed (ACL).
+# IOS-XE 16.3 has no gNMI / model-driven telemetry (16.6+), so SNMP is the telemetry path.
+snmp_community: mpls-bb-ro
+snmp_allowed: { net: 192.168.122.0, wildcard: 0.0.0.255 }
+snmp_location: GNS3 lab - MPLS backbone
 
 # TACACS+ (roles/mpls_tacacs, run with tacacs.yml - not part of site.yml).
 # The key lives in a git-ignored file; override with -e tacacs_key=... if needed.

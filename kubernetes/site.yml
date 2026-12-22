@@ -835,7 +835,7 @@
       changed_when: true
 
 # ------------------------------------------------------------------ 14. SNMP exporter
-- name: SNMP exporter (Cumulus fabric switches -> Prometheus)
+- name: SNMP exporter (Cumulus fabric switches + Cisco MPLS routers -> Prometheus)
   hosts: "{{ groups['k8s_masters'][0] }}"
   tags: [snmp]
   environment:
@@ -863,6 +863,14 @@
         --wait --timeout 5m
       changed_when: true
 
+    # The chart has no config checksum on the pod, so a changed "config" (new module or
+    # auth) only lands in the ConfigMap; restart so the exporter reads it.
+    - name: Restart snmp-exporter to load the new config
+      ansible.builtin.shell: |
+        kubectl -n {{ monitoring_namespace }} rollout restart deployment/snmp-prometheus-snmp-exporter
+        kubectl -n {{ monitoring_namespace }} rollout status deployment/snmp-prometheus-snmp-exporter --timeout=3m
+      changed_when: true
+
     # Grafana's dashboard sidecar watches every namespace for ConfigMaps labelled
     # grafana_dashboard=1 and loads them, so the dashboard is code, not a click-ops export.
     - name: Copy Grafana dashboard JSON
@@ -875,6 +883,21 @@
       ansible.builtin.shell: |
         kubectl -n {{ monitoring_namespace }} create configmap cumulus-fabric-dashboard \
           --from-file=cumulus-fabric.json=/root/cumulus-fabric-dashboard.json \
+          --dry-run=client -o yaml \
+        | kubectl label --local -f - grafana_dashboard=1 -o yaml \
+        | kubectl apply -f -
+      changed_when: true
+
+    - name: Copy Grafana dashboard JSON (Cisco MPLS backbone)
+      ansible.builtin.copy:
+        src: dashboards/cisco-mpls.json
+        dest: /root/cisco-mpls-dashboard.json
+        mode: "0600"
+
+    - name: Grafana dashboard ConfigMap (Cisco MPLS Backbone)
+      ansible.builtin.shell: |
+        kubectl -n {{ monitoring_namespace }} create configmap cisco-mpls-dashboard \
+          --from-file=cisco-mpls.json=/root/cisco-mpls-dashboard.json \
           --dry-run=client -o yaml \
         | kubectl label --local -f - grafana_dashboard=1 -o yaml \
         | kubectl apply -f -

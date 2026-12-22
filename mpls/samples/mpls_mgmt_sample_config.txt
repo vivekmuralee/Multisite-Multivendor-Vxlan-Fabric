@@ -22,7 +22,7 @@ Ansible equivalents:  NTP + DNS  ansible-playbook site.yml --tags mgmt
                                  (not completed on any router yet - see Part 2)
 
 ===============================================================================
-Part 1 - NTP and DNS   (APPLIED and verified on all seven routers)
+Part 1 - NTP, DNS and SNMP   (applied to P2, P3, PE1-PE4; P1 pending - see Part 2)
 ===============================================================================
 -------------------------------------------------------------------------------
 Step 1 - Remove the factory leftovers
@@ -51,6 +51,13 @@ configure terminal
  ip domain name vrf MGMT lab.internal
  ip name-server vrf MGMT 192.168.122.64
  ntp server vrf MGMT 192.168.122.65 prefer
+ ! SNMPv2c read-only for Prometheus (Grafana "Cisco MPLS Backbone"), mgmt subnet only.
+ ! Community must match snmp_mpls_community in kubernetes/group_vars/all.yml.
+ ip access-list standard SNMP_RO
+  permit 192.168.122.0 0.0.0.255
+ snmp-server community mpls-bb-ro RO SNMP_RO
+ snmp-server location GNS3 lab - MPLS backbone
+ snmp-server ifindex persist
  ! Archive: needed by "configure terminal revert timer" (TACACS+, Part 2).
  archive
   path bootflash:archive

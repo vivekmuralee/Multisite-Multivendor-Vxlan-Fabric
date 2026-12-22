@@ -182,7 +182,7 @@ show ip route vrf DCI
 
 
 -------------------------------------------------------------------------------
-Step 3 - NTP, DNS and config archive (management, vrf MGMT)
+Step 3 - NTP, DNS, SNMP and config archive (management, vrf MGMT)
 -------------------------------------------------------------------------------
 ! Remove the factory leftovers first. List them:
 show running-config | include ^ntp server|^ip name-server|^ip domain name
@@ -201,6 +201,12 @@ ip domain name vrf MGMT lab.internal
 ip name-server vrf MGMT 192.168.122.64
 ! NTP: chrony on the Kubernetes cluster.
 ntp server vrf MGMT 192.168.122.65 prefer
+! SNMPv2c read-only for Prometheus (kubernetes/ SNMP exporter), management subnet only.
+ip access-list standard SNMP_RO
+ permit 192.168.122.0 0.0.0.255
+snmp-server community mpls-bb-ro RO SNMP_RO
+snmp-server location GNS3 lab - MPLS backbone
+snmp-server ifindex persist
 ! Config archive - needed by "configure terminal revert timer" (tacacs.yml rollback).
 archive
  path bootflash:archive
@@ -212,6 +218,9 @@ show ntp associations                   ! *~192.168.122.65 = selected peer
 show ntp status | include Clock is      ! synchronized, reference is 192.168.122.65
 ping vrf MGMT pe4.lab.internal          ! resolves to 192.168.122.23 (first "." = ARP)
 ! .63 / .65 do not answer ping (MetalLB service IPs) - that is normal.
+show snmp community | include Community name|access-list  ! mpls-bb-ro, SNMP_RO
+show snmp | include packets input|Get-request|Get-next       ! counters rise every 30 s (Prometheus)
+! Grafana: http://192.168.122.60/d/cisco-mpls - this router appears in the Router list.
 
 
 -------------------------------------------------------------------------------

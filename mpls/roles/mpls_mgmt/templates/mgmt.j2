@@ -5,6 +5,12 @@ ip domain name vrf {{ mgmt_vrf }} {{ dns_domain }}
 ip name-server vrf {{ mgmt_vrf }} {{ dns_server }}
 ! NTP: chrony on the Kubernetes cluster.
 ntp server vrf {{ mgmt_vrf }} {{ ntp_server }} prefer
+! SNMPv2c read-only for Prometheus (kubernetes/ SNMP exporter), management subnet only.
+ip access-list standard SNMP_RO
+ permit {{ snmp_allowed.net }} {{ snmp_allowed.wildcard }}
+snmp-server community {{ snmp_community }} RO SNMP_RO
+snmp-server location {{ snmp_location }}
+snmp-server ifindex persist
 ! Config archive - needed by "configure terminal revert timer" (tacacs.yml rollback).
 archive
  path bootflash:archive

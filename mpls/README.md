@@ -84,7 +84,7 @@ ssh -o KexAlgorithms=+diffie-hellman-group14-sha1 -o HostKeyAlgorithms=+ssh-rsa 
 
 There is no enable secret: a session that lands on privilege 1 cannot `enable`.
 
-## Management services (NTP, DNS, TACACS+)
+## Management services (NTP, DNS, SNMP, TACACS+)
 
 Same servers as the Arista and Cumulus fabrics (Kubernetes cluster, `kubernetes/`),
 all reached through vrf MGMT. Hand-apply guide: `samples/mpls_mgmt_sample_config.txt`.
@@ -97,6 +97,7 @@ Per-router hand-apply guides with everything above (core, PE services, NTP/DNS, 
 |---|---|---|---|
 | NTP | 192.168.122.65 (chrony) | `site.yml --tags mgmt` (role `mpls_mgmt`) | on all 7, synced |
 | DNS | 192.168.122.64 (CoreDNS, `lab.internal`) | `site.yml --tags mgmt` | on all 7 |
+| SNMP (telemetry) | Prometheus SNMP exporter -> Grafana "Cisco MPLS Backbone" | `site.yml --tags mgmt` (community `snmp_community`, ACL `SNMP_RO`) | P2, P3, PE1-PE4 (P1 pending) |
 | TACACS+ | 192.168.122.63 (tac_plus-ng) | `tacacs.yml`, one router at a time | **not on any router yet** |
 
 `mpls_mgmt` also removes the factory NTP/DNS leftovers (`pool.ntp.org`,
@@ -122,3 +123,16 @@ show bgp vpnv4 unicast vrf TENANT     # 10.10.0.0/16 and 10.20.0.0/16
 show bgp vpnv4 unicast vrf DCI        # 10.0.0.x/32 and 10.255.x.x/32
 ping vrf DCI 10.0.0.11 source <DCI subinterface>
 ```
+
+## Telemetry (Grafana)
+
+IOS-XE 16.3 has no gNMI or model-driven telemetry (`gnmi-yang` is rejected; both arrived in
+16.6-16.8), so the routers are polled over SNMPv2c by the Prometheus SNMP exporter on the
+Kubernetes cluster (`kubernetes/`, `--tags snmp`, targets `snmp_mpls_targets`). Modules: `if_mib`,
+`system`, `cisco_device` (CPU, memory pools) and the hand-written `mpls_routing` (BGP4-MIB peers
+incl. the VRF sessions, CISCO-BGP4-MIB accepted prefixes, OSPF-MIB neighbors, MPLS-LDP-STD-MIB
+sessions). Series carry `vendor="cisco"` and `role="p"|"pe"`.
+
+Dashboard **Cisco MPLS Backbone**: http://192.168.122.60/d/cisco-mpls (`kubernetes/dashboards/cisco-mpls.json`).
+Healthy backbone: 7 routers reporting, OSPF full 22, LDP operational 22, BGP established 28,
+nothing "not full / not established", links down 0.
