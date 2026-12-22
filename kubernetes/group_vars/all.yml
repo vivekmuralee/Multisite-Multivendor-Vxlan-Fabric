@@ -96,7 +96,7 @@ bgp_targets:
   - { name: cl-bl-lf-1, ip: 192.168.122.38, tenant_a: true }
   - { name: cl-bl-lf-2, ip: 192.168.122.39, tenant_a: true }
 
-# gnmic: streams gNMI telemetry from the Arista fabric (OpenConfig paths: interfaces, BGP/EVPN
+# gnmic: streams gNMI telemetry from the Arista fabric and the Cumulus border leafs (OpenConfig paths: interfaces, BGP/EVPN
 # neighbors, CPU/memory) and exposes it as Prometheus metrics on :9804. Credentials must match
 # arista/group_vars/all/vars.yml (gnmi_user / gnmi_hashed_password). Plain gRPC on the mgmt VRF.
 gnmic_image: ghcr.io/openconfig/gnmic:0.49.1
@@ -110,6 +110,18 @@ gnmi_targets:
   - { name: arista-bl-lf-2, address: "192.168.122.27:6030" }
   - { name: arista-lf-1,    address: "192.168.122.28:6030" }
   - { name: arista-lf-2,    address: "192.168.122.29:6030" }
+
+# Cumulus border leafs (5.16 - the 5.4 switches have no gNMI server). TLS with the
+# switch's self-signed certificate (skip-verify), same monitor user as the NVUE API
+# (cumulus/group_vars/all/vars.yml cumulus_gnmi_port / nvue_api_user). Cumulus VX
+# serves interface state (admin-status, description, mtu, carrier transitions),
+# CPU, memory and LLDP over gNMI - no traffic counters, oper-status or BGP, so
+# SNMP (counters) and the NVUE REST API (BGP) stay the source for those. The
+# server rejects parallel requests ("System is busy"), so each switch gets ONE
+# subscription with every path.
+gnmi_cumulus_targets:
+  - { name: cl-bl-lf-1, address: "192.168.122.38:9339" }
+  - { name: cl-bl-lf-2, address: "192.168.122.39:9339" }
 
 # Arista VXLAN dashboard: eAPI polled by json-exporter (module eos_vxlan). Needs
 # `management api http-commands` (https, vrf mgmt) on the switches; same monitor user as gNMI.

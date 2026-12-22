@@ -964,8 +964,8 @@
         | kubectl apply -f -
       changed_when: true
 
-# ------------------------------------------------------------------ 16. gnmic (Arista gNMI telemetry)
-- name: gnmic (Arista fabric gNMI -> Prometheus)
+# ------------------------------------------------------------------ 16. gnmic (Arista + Cumulus border-leaf gNMI telemetry)
+- name: gnmic (Arista fabric + Cumulus border leafs gNMI -> Prometheus)
   hosts: "{{ groups['k8s_masters'][0] }}"
   tags: [gnmi]
   environment:

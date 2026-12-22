@@ -317,7 +317,129 @@ sudo systemctl restart nginx
 curl -sk -u monitor:Fabric-Mon-ro1 https://192.168.122.36:8765/nvue_v1/vrf/default/router/bgp/neighbor | head -20
 
 -------------------------------------------------------------------------------
-Step 9 - Save
+Step 9 - NTP, DNS and banners
+-------------------------------------------------------------------------------
+# NTP (chrony) and DNS (CoreDNS) run on the Kubernetes cluster (kubernetes/,
+# --tags netsvc) and are reached through the management VRF:
+#   NTP 192.168.122.65   DNS 192.168.122.64 (authoritative for lab.internal)
+# Cumulus 5.4 syntax ("service ntp mgmt ..."). The 5.16 border leafs use
+# "system ntp" / "system dns" instead - see step 10 of cl-bl-lf-1_sample_config.txt.
+
+# Remove any server left from the factory image / ZTP first. Some switches had
+# 8.8.8.8, which is Google DNS, not an NTP server:
+nv config show -o commands | grep -E "service (ntp|dns)"
+#   nv unset service ntp mgmt server 8.8.8.8
+
+# iburst: 4 quick queries at start, so the first sync takes seconds, not minutes.
+nv set service ntp mgmt server 192.168.122.65 iburst on
+# Writes "nameserver 192.168.122.64 # vrf mgmt" to /etc/resolv.conf. NVUE 5.4 has
+# no search-domain setting, so use full names (cl-lf-2.lab.internal).
+nv set service dns mgmt server 192.168.122.64
+
+# pre-login banner (/etc/issue.net, sshd "Banner"), same text as the Arista fabric.
+nv set system message pre-login "Authorized access only. Activity on this device is monitored and logged."
+
+# post-login MOTD. "nv set" rejects a value with newlines, so the multi-line
+# MOTD goes in with "nv config patch" (same YAML as "nv config diff" prints).
+cat > /tmp/nv_motd.yaml <<'MOTD'
+- set:
+    system:
+      message:
+        post-login: |
+          ================================================================================
+            cl-lf-3  |  Leaf  |  Multisite VXLAN EVPN fabric (lab)
+            Mgmt: 192.168.122.36 (vrf mgmt)  |  ASN 65013  |  VTEP 10.0.0.13
+          --------------------------------------------------------------------------------
+            Config is managed by Ansible (cumulus/site.yml) - avoid manual changes;
+            review with "nv config diff" before "nv config apply".
+          ================================================================================
+MOTD
+nv config patch /tmp/nv_motd.yaml
+rm -f /tmp/nv_motd.yaml
+
+nv config diff -o commands                        # only the NTP, DNS and message lines
+nv config apply -y
+
+# Verify (ntpd restarts on apply; give it 1-2 min to select the server)
+sudo ip vrf exec mgmt ntpq -pn
+#   *192.168.122.65 ...   "*" = selected source (".STEP." right after apply is normal)
+#   (timedatectl's "NTP service: inactive" only tracks systemd-timesyncd - ignore it)
+cat /etc/resolv.conf                              # nameserver 192.168.122.64 # vrf mgmt
+sudo ip vrf exec mgmt dig +short arista-lf-1.lab.internal   # 192.168.122.28
+cat /etc/motd /etc/issue.net                      # log out and in to see both
+
+-------------------------------------------------------------------------------
+Step 10 - TACACS+ client (last, with a rollback timer)
+-------------------------------------------------------------------------------
+# Server: tac_plus-ng on the Kubernetes cluster, 192.168.122.63:49 (--tags
+# tacacs), through the mgmt VRF. Same server users as the rest of the fabric:
+#   netadmin, vivek  priv-lvl 15 (admin)     netops  priv-lvl 1 (read-only)
+# "cumulus" (Ansible) and "monitor" (REST API) are EXCLUDED, so they keep
+# working if the server is down or rejects them.
+#
+# Cumulus 5.4 syntax (= roles/cumulus_tacacs, 5.4 branch). The 5.16 border leafs
+# key servers by IP with a priority and use "authentication order tacacs local"
+# - see step 11 of cl-bl-lf-1_sample_config.txt.
+#
+# Or let Ansible do this step (asks before installing tacplus-client, applies
+# with the same rollback timer and pauses so you can test):
+#   ansible-playbook tacacs.yml --limit cl-lf-3
+
+# 10a - Pre-checks. Nothing else may be staged (it would be applied - and
+# rolled back - together with TACACS).
+nv config diff                                    # must print nothing
+# NVUE refuses TACACS without tacplus-client. All four packages must say
+# "install ok installed"; "unpacked" = half-installed (postinst never ran, so
+# PAM/NSS are not wired up) - finish it with "sudo dpkg --configure -a".
+dpkg-query -W -f='${Package} ${Status}\n' tacplus-client libpam-tacplus libnss-tacplus audisp-tacplus
+#   sudo ip vrf exec mgmt apt-get install -y tacplus-client    # if missing
+sudo ip vrf exec mgmt timeout 3 bash -c '</dev/tcp/192.168.122.63/49' && echo reachable
+
+# 10b - Client config. Replace <TACACS_KEY> with the contents of
+# kubernetes/artifacts/tacacs-key (git-ignored) - exactly, no extra characters.
+# Keep a second ssh session open.
+nv set system aaa tacacs enable on
+nv set system aaa tacacs vrf mgmt
+nv set system aaa tacacs timeout 5
+nv set system aaa tacacs server 1 host 192.168.122.63
+nv set system aaa tacacs server 1 port 49
+nv set system aaa tacacs server 1 secret '<TACACS_KEY>'
+# Source IP = THIS switch's own eth0 address (192.168.122.36). Another switch's
+# address fails every request with "Network is unreachable".
+nv set system aaa tacacs source-ip 192.168.122.36
+nv set system aaa tacacs authentication mode pap
+nv set system aaa tacacs accounting enable on
+nv set system aaa tacacs accounting send-records all
+nv set system aaa tacacs exclude-user cumulus
+nv set system aaa tacacs exclude-user monitor
+nv set system aaa authentication-order 1 tacacs
+nv set system aaa authentication-order 2 local
+
+# 10c - Apply with a 10-minute automatic rollback
+nv config diff -o commands                        # only the tacacs / authentication lines
+nv config apply --confirm 10m -y
+
+# 10d - Test from a SECOND terminal while the timer runs:
+#   ssh netadmin@192.168.122.36      sudo -l works, nv show works
+#   ssh netops@192.168.122.36        no sudo, nv show works
+#   ssh cumulus@192.168.122.36       still works (excluded, local)
+nv show system aaa tacacs                         # server 192.168.122.63, vrf mgmt
+# Login refused? The switch log names the cause:
+sudo journalctl --since -5min | grep -E "tacplus|tac_" | tail
+#   "Network is unreachable"        -> source-ip is not this switch's address
+#   "incorrect shared secret?"      -> secret differs from kubernetes/artifacts/tacacs-key
+# All good - keep it (cancels the rollback):
+nv config apply --confirm-yes
+# Anything wrong - do nothing (or "nv config apply --confirm-no") and it rolls back.
+
+# 10e - NVUE rights for the TACACS+ accounts. Cumulus maps each priv-level to
+# a local account (tacacs15, tacacs1); a session gets THAT account's groups,
+# so without these "nv show/set/apply" says "You do not have permission".
+sudo usermod -aG nvshow,nvset,nvapply tacacs15
+sudo usermod -aG nvshow tacacs1
+
+-------------------------------------------------------------------------------
+Step 11 - Save
 -------------------------------------------------------------------------------
 # "apply" changes the running config; "save" makes it survive a reboot.
 nv config save

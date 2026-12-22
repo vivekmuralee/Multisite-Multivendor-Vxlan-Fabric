@@ -1,4 +1,4 @@
-# gnmic collector for the Arista fabric (rendered by Ansible, tag: gnmi).
+# gnmic collector for the Arista fabric and the Cumulus border leafs (rendered by Ansible, tag: gnmi).
 # The config holds the switch password, so it lives in a Secret.
 apiVersion: v1
 kind: Secret
@@ -17,6 +17,16 @@ stringData:
 {% for t in gnmi_targets %}
       {{ t.name }}:
         address: {{ t.address }}
+        subscriptions: [interfaces, ipaddr, bgp, system]
+        event-tags: { vendor: arista }
+{% endfor %}
+{% for t in gnmi_cumulus_targets | default([]) %}
+      {{ t.name }}:
+        address: {{ t.address }}
+        insecure: false
+        skip-verify: true
+        subscriptions: [cumulus]
+        event-tags: { vendor: cumulus }
 {% endfor %}
     subscriptions:
       interfaces:
@@ -50,6 +60,20 @@ stringData:
         paths:
           - /system/cpus/cpu[index=ALL]/state/idle/instant
           - /system/memory/state
+      # Cumulus 5.16 (border leafs): one subscription per switch - its gNMI server
+      # cancels concurrent requests. Paths are the ones Cumulus VX actually serves.
+      cumulus:
+        mode: stream
+        stream-mode: sample
+        sample-interval: {{ gnmi_sample_interval }}
+        paths:
+          - /interfaces/interface/state/admin-status
+          - /interfaces/interface/state/description
+          - /interfaces/interface/state/mtu
+          - /interfaces/interface/state/counters
+          - /system/cpus/cpu/state/idle/instant
+          - /system/memory/state
+          - /lldp/interfaces/interface/neighbors/neighbor/state/system-name
     outputs:
       prom:
         type: prometheus

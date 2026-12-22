@@ -377,11 +377,22 @@ the switches.
 - The panel queries expect `192.168.122.65` / `.64`; change them if the services move.
 - Deploy: `ansible-playbook site.yml --tags bgp,snmp` (`snmp` ships the dashboard JSON).
 
-## gNMI telemetry of the Arista fabric
+## gNMI telemetry of the Arista fabric and the Cumulus border leafs
 `--tags gnmi` runs one `gnmic` pod (`ghcr.io/openconfig/gnmic:0.49.1`) in `monitoring`. It holds a
 gNMI `Subscribe` stream (sample, 30s) to each of the 6 Arista switches (`gnmi_targets`,
-192.168.122.24-29:6030, user `monitor`) and serves the result as Prometheus metrics on `:9804`
-(ServiceMonitor `gnmic`, so Prometheus picks them up).
+192.168.122.24-29:6030, user `monitor`) and to the two Cumulus 5.16 border leafs
+(`gnmi_cumulus_targets`, 192.168.122.38-39:9339, same user), and serves the result as
+Prometheus metrics on `:9804` (ServiceMonitor `gnmic`, so Prometheus picks them up). Every
+series carries `vendor="arista"` or `vendor="cumulus"`; the Arista dashboards list only
+`vendor="arista"` switches.
+
+- **Cumulus border leafs:** gNMI over TLS with the switch's self-signed certificate
+  (`skip-verify`), enabled by `cumulus/` role `cumulus_underlay` on 5.10+ only (the 5.4 spines
+  and leafs have no gNMI server). Cumulus VX serves interface admin-status / description /
+  MTU / carrier transitions, CPU idle, memory and LLDP neighbors - not traffic counters,
+  oper-status or BGP, which stay on SNMP and the NVUE REST API (cumulus-fabric dashboard).
+  The 5.16 server cancels concurrent requests ("System is busy"), so the Cumulus targets use
+  a single subscription (`cumulus`) with all their paths.
 
 - **Subscriptions** (in `templates/gnmic.yaml.j2`): `/interfaces/interface/state/{oper-status,admin-status,description,counters}`,
   BGP `.../neighbors/neighbor/state` and `.../afi-safis/afi-safi/state/prefixes` (all VRFs), and

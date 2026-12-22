@@ -532,7 +532,7 @@ nv show system snmp-server
 snmpwalk -v2c -c cl-fabric-ro 192.168.122.38 1.3.6.1.2.1.1.5.0   # sysName = cl-bl-lf-1
 
 -------------------------------------------------------------------------------
-Step 9 - NVUE REST API (read-only, for BGP session monitoring)
+Step 9 - NVUE REST API and gNMI (read-only telemetry)
 -------------------------------------------------------------------------------
 # SNMP cannot report the BGP sessions here (BGP unnumbered peers are missing from
 # FRR's BGP4-MIB peer table), so the Prometheus JSON exporter reads them from the
@@ -558,6 +558,29 @@ ls /etc/nginx/sites-available/ /etc/nginx/sites-enabled/
 
 # Verify (from this switch / from your workstation)
 curl -sk -u monitor:Fabric-Mon-ro1 https://192.168.122.38:8765/nvue_v1/vrf/default/router/bgp/neighbor | head -20
+
+# 9b - gNMI dial-in server (5.16 only - the 5.4 switches have none) for the
+# Kubernetes gnmic collector (kubernetes/group_vars/all.yml gnmi_cumulus_targets).
+# TLS only, with the switch's self-signed certificate (gnmic uses skip-verify),
+# same read-only monitor user. Bind it to the mgmt address: the default is
+# localhost only. Port 9339 is the default.
+nv set system gnmi-server listening-address 192.168.122.38
+nv set system gnmi-server port 9339
+nv set system gnmi-server state enabled
+
+nv config apply -y
+
+# Verify
+nv show system gnmi-server                        # state enabled, listening-address 192.168.122.38
+ss -ltn | grep 9339                               # 192.168.122.38:9339
+# From the cluster (the gnmic image has the binary at /app/gnmic):
+#   gnmic -a 192.168.122.38:9339 -u monitor -p Fabric-Mon-ro1 --skip-verify capabilities
+#   gnmic -a 192.168.122.38:9339 -u monitor -p Fabric-Mon-ro1 --skip-verify \
+#     subscribe --mode once --encoding json_ietf --path /system/memory/state
+# What Cumulus VX serves: interface admin-status/description/mtu/carrier
+# transitions, CPU, memory, LLDP. No traffic counters, oper-status or BGP -
+# those stay on SNMP (step 8) and the REST API (above). One request at a
+# time: a second one in parallel gets "System is busy".
 
 -------------------------------------------------------------------------------
 Step 10 - NTP, DNS and banners
@@ -639,11 +662,14 @@ dpkg -s tacplus-client | grep Status              # NVUE refuses TACACS without 
 sudo ip vrf exec mgmt timeout 3 bash -c '</dev/tcp/192.168.122.63/49' && echo reachable
 
 # 11b - Client config. Replace <TACACS_KEY> with the contents of
-# kubernetes/artifacts/tacacs-key (git-ignored). Keep a second ssh session open.
+# kubernetes/artifacts/tacacs-key (git-ignored) - exactly, no extra characters.
+# Keep a second ssh session open.
 nv set system aaa tacacs server 192.168.122.63 priority 5
 nv set system aaa tacacs server 192.168.122.63 port 49
 nv set system aaa tacacs server 192.168.122.63 secret '<TACACS_KEY>'
 nv set system aaa tacacs vrf mgmt
+# Source IP = THIS switch's own eth0 address (192.168.122.38). Another switch's
+# address fails every request with "Network is unreachable".
 nv set system aaa tacacs source-ip 192.168.122.38
 nv set system aaa tacacs timeout 5
 nv set system aaa tacacs accounting send-records all
@@ -660,6 +686,10 @@ nv config apply --confirm 10m -y
 #   ssh netops@192.168.122.38        no sudo, nv show works
 #   ssh cumulus@192.168.122.38       still works (excluded, local)
 nv show system aaa tacacs                         # server 192.168.122.63, vrf mgmt
+# Login refused? The switch log names the cause:
+sudo journalctl --since -5min | grep -E "tacplus|tac_" | tail
+#   "Network is unreachable"        -> source-ip is not this switch's address
+#   "incorrect shared secret?"      -> secret differs from kubernetes/artifacts/tacacs-key
 # All good - keep it (cancels the rollback):
 nv config apply --confirm-yes
 # Anything wrong - do nothing (or "nv config apply --confirm-no") and it rolls back.

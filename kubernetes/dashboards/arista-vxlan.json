@@ -29,10 +29,10 @@
           "uid": "prometheus"
         },
         "query": {
-          "query": "label_values(gnmi_system_memory_state_used, source)",
+          "query": "label_values(gnmi_system_memory_state_used{vendor=\"arista\"}, source)",
           "refId": "sw"
         },
-        "definition": "label_values(gnmi_system_memory_state_used, source)",
+        "definition": "label_values(gnmi_system_memory_state_used{vendor=\"arista\"}, source)",
         "multi": true,
         "includeAll": true,
         "allValue": ".*",

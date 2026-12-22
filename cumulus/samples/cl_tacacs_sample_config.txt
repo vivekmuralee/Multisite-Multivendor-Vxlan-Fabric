@@ -7,7 +7,10 @@ syntax is different - use step 11 of cl-bl-lf-1_sample_config.txt /
 cl-bl-lf-2_sample_config.txt there, not the commands below. Server: tac_plus-ng on the Kubernetes cluster, 192.168.122.63:49
 (kubernetes/README.md, --tags tacacs), reached through the management VRF
 (eth0, vrf mgmt). Syntax checked against NVUE on Cumulus Linux 5.4.0
-("nv set system aaa tacacs -h"); NOT yet applied to any switch.
+("nv set system aaa tacacs -h").
+
+The same steps, with each switch's own source IP filled in, are now in every
+switch sample: step 6 (cl-sp-1/2), step 10 (cl-lf-1..4), step 11 (cl-bl-lf-1/2).
 
 Two ways to apply: by hand (this file) or with the Ansible playbook (see
 "Ansible alternative" at the end). Do ONE of them per switch, not both.
