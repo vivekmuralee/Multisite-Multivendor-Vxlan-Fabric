@@ -55,3 +55,33 @@ pe_vrfs:
   - { name: TENANT, id: 100, rt: "65500:100" }
   - { name: DCI,    id: 200, rt: "65500:200" }
 dci_vlan: 200
+
+# ---------------------------------------------------------------- management services
+# NTP, DNS and TACACS+ on the Kubernetes cluster (kubernetes/, tags netsvc / tacacs), the same
+# servers the Arista and Cumulus fabrics use. Reached through vrf MGMT (GigabitEthernet1).
+mgmt_vrf: MGMT
+mgmt_intf: GigabitEthernet1
+ntp_server: 192.168.122.65
+dns_server: 192.168.122.64
+dns_domain: lab.internal
+
+# TACACS+ (roles/mpls_tacacs, run with tacacs.yml - not part of site.yml).
+# The key lives in a git-ignored file; override with -e tacacs_key=... if needed.
+tacacs_server: 192.168.122.63
+tacacs_timeout: 5
+tacacs_key: "{{ lookup('ansible.builtin.file', playbook_dir ~ '/../kubernetes/artifacts/tacacs-key') | trim }}"
+tacacs_server_name: TACPLUS       # IOS "tacacs server" entry
+tacacs_group: TACACS              # IOS "aaa group server tacacs+" name
+# Rollback: the change is made under "configure terminal revert timer"; unless a fresh login
+# works and "configure confirm" follows, IOS restores the previous config after this many minutes.
+tacacs_revert_minutes: 10
+# Ansible logs in as "admin". IOS only falls back to the local account when the server is
+# UNREACHABLE, not when it rejects - so the server must hold an "admin" entry with the same
+# password (kubernetes/group_vars/all.yml tacacs_users, shared with the Arista switches).
+# tacacs.yml checks that hash against vault_ansible_password before changing anything.
+tacacs_server_users_file: "{{ playbook_dir }}/../kubernetes/group_vars/all.yml"
+# TACACS+ users the login test in tacacs.yml tries after the change (password files from
+# kubernetes/artifacts/, git-ignored) and the privilege level each must land on.
+tacacs_test_users:
+  - { name: netadmin, priv: 15 }
+  - { name: netops,   priv: 1 }

@@ -1,0 +1,20 @@
+---
+# TACACS+ AAA on the MPLS routers (tac_plus-ng on the Kubernetes cluster, 192.168.122.63).
+# Deliberately NOT part of site.yml: a bad AAA change can lock people out, so it is run on
+# purpose, one router at a time, and each change is kept only after fresh logins work.
+#
+# Usage (from mpls/):
+#   ansible-playbook tacacs.yml --limit P1      # first router
+#   ansible-playbook tacacs.yml                 # the rest, one at a time
+#
+# Needs: site.yml --tags mgmt first (config archive for the revert timer), sshpass on the
+# Ansible host, kubernetes/artifacts/tacacs-key and tacacs-<user>-password (git-ignored).
+# Re-apply on a router that already has it: -e tacacs_force=true
+
+- name: Configure TACACS+ AAA (MPLS backbone)
+  hosts: backbone
+  gather_facts: false
+  serial: 1
+  any_errors_fatal: true     # stop the rollout at the first router that fails
+  roles:
+    - mpls_tacacs

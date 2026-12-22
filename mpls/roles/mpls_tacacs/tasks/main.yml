@@ -1,0 +1,122 @@
+---
+# TACACS+ AAA on IOS-XE, applied under "configure terminal revert timer": the change is only
+# kept ("configure confirm") after fresh SSH logins as admin (Ansible) and the test users work.
+# If anything fails first, IOS restores the previous config by itself after tacacs_revert_minutes.
+# The console keeps local-only login (method list CONSOLE) as the way back in.
+
+- name: Pre-check - the server's "admin" entry has the same password as vault_ansible_password
+  # IOS falls back to "local" only when the server is unreachable, not when it rejects, so
+  # without this Ansible would lock itself out.
+  ansible.builtin.shell: |
+    set -o pipefail
+    h=$(grep -E 'name: admin, +priv_lvl: 15' "$USERS_FILE" | grep -oE '\$6\$[^"'"'"' }]+')
+    salt=$(printf %s "$h" | cut -d'$' -f3)
+    test -n "$h" && test "$(printf %s "$PW" | openssl passwd -6 -salt "$salt" -stdin)" = "$h"
+  args: { executable: /bin/bash }
+  environment:
+    USERS_FILE: "{{ tacacs_server_users_file }}"
+    PW: "{{ vault_ansible_password }}"
+  delegate_to: localhost
+  run_once: true
+  changed_when: false
+  no_log: true
+
+- name: Pre-check - TACACS+ server answers on TCP 49
+  ansible.builtin.wait_for: { host: "{{ tacacs_server }}", port: 49, timeout: 5 }
+  delegate_to: localhost
+  run_once: true
+
+- name: Read current AAA config
+  cisco.ios.ios_command:
+    commands:
+      - "show running-config | include ^aaa new-model|^aaa authentication login default group {{ tacacs_group }} local|^archive"
+  register: mpls_tacacs_current
+
+- name: Already done?
+  ansible.builtin.set_fact:
+    mpls_tacacs_done: >-
+      {{ 'aaa new-model' in mpls_tacacs_current.stdout[0]
+         and ('aaa authentication login default group ' ~ tacacs_group ~ ' local') in mpls_tacacs_current.stdout[0] }}
+
+- name: Stop if the config archive is missing (revert timer needs it - run site.yml --tags mgmt)
+  ansible.builtin.assert:
+    that: "'archive' in mpls_tacacs_current.stdout[0]"
+  when: not mpls_tacacs_done | bool
+
+- name: Apply TACACS+ under a revert timer
+  when: not mpls_tacacs_done | bool or tacacs_force | default(false) | bool
+  block:
+    - name: Enter config mode with a {{ tacacs_revert_minutes }}-minute revert timer
+      ansible.netcommon.cli_command:
+        command: "configure terminal revert timer {{ tacacs_revert_minutes }}"
+
+    - name: Stage TACACS+ server, group and method lists
+      ansible.netcommon.cli_command:
+        command: "{{ item }}"
+      loop:
+        - service password-encryption
+        - aaa new-model
+        - "tacacs server {{ tacacs_server_name }}"
+        - " address ipv4 {{ tacacs_server }}"
+        - " key 0 {{ tacacs_key }}"
+        - " timeout {{ tacacs_timeout }}"
+        - " exit"
+        - "aaa group server tacacs+ {{ tacacs_group }}"
+        - " server name {{ tacacs_server_name }}"
+        - " ip vrf forwarding {{ mgmt_vrf }}"
+        - " ip tacacs source-interface {{ mgmt_intf }}"
+        - " exit"
+        - "aaa authentication login default group {{ tacacs_group }} local"
+        - aaa authentication login CONSOLE local
+        - "aaa authorization exec default group {{ tacacs_group }} local"
+        - "aaa accounting exec default start-stop group {{ tacacs_group }}"
+        - "aaa accounting commands 1 default start-stop group {{ tacacs_group }}"
+        - "aaa accounting commands 15 default start-stop group {{ tacacs_group }}"
+        - aaa session-id common
+        - line con 0
+        - " login authentication CONSOLE"
+        - " exit"
+        - end
+      register: mpls_tacacs_stage
+      failed_when: mpls_tacacs_stage.stdout is search('% (Invalid|Incomplete|Ambiguous)')
+      no_log: true       # the key line
+
+    - name: Fresh SSH login as admin lands on privilege 15 (Ansible keeps working)
+      ansible.builtin.command: >-
+        sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null
+        -o PubkeyAuthentication=no -o ConnectTimeout=10
+        -o KexAlgorithms=+diffie-hellman-group14-sha1 -o HostKeyAlgorithms=+ssh-rsa
+        {{ ansible_user }}@{{ ansible_host }} "show privilege"
+      environment: { SSHPASS: "{{ vault_ansible_password }}" }
+      delegate_to: localhost
+      register: mpls_tacacs_admin
+      changed_when: false
+      failed_when: "'level is 15' not in mpls_tacacs_admin.stdout"
+      no_log: true
+
+    - name: Fresh SSH login as each TACACS+ test user lands on its privilege level
+      ansible.builtin.command: >-
+        sshpass -f {{ playbook_dir }}/../kubernetes/artifacts/tacacs-{{ item.name }}-password
+        ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null
+        -o PubkeyAuthentication=no -o ConnectTimeout=10
+        -o KexAlgorithms=+diffie-hellman-group14-sha1 -o HostKeyAlgorithms=+ssh-rsa
+        {{ item.name }}@{{ ansible_host }} "show privilege"
+      loop: "{{ tacacs_test_users }}"
+      loop_control: { label: "{{ item.name }} -> {{ item.priv }}" }
+      delegate_to: localhost
+      register: mpls_tacacs_users
+      changed_when: false
+      failed_when: ("level is " ~ item.priv) not in mpls_tacacs_users.stdout
+
+    - name: Confirm (cancels the revert timer) and save
+      ansible.netcommon.cli_command:
+        command: "{{ item }}"
+      loop: [configure confirm, write memory]
+
+  rescue:
+    - name: Not confirmed - the router reverts by itself
+      ansible.builtin.fail:
+        msg: >-
+          TACACS+ change on {{ inventory_hostname }} was NOT confirmed. IOS restores the previous
+          config within {{ tacacs_revert_minutes }} minutes ("show archive config rollback timer").
+          Console login stays local (method list CONSOLE) either way.

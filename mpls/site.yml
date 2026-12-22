@@ -8,6 +8,10 @@
 #   ansible-playbook site.yml
 #   ansible-playbook site.yml --tags core          # OSPF/LDP only
 #   ansible-playbook site.yml --tags pe --limit PE1
+#   ansible-playbook site.yml --tags mgmt          # NTP / DNS only
+#
+# TACACS+ is separate, on purpose: ansible-playbook tacacs.yml (one router at a time,
+# with a revert timer).
 #
 # eos/ios_config only add lines: config the templates no longer render
 # (an old IP on a reused port, say) has to be removed by hand.
@@ -23,3 +27,9 @@
   gather_facts: false
   roles:
     - { role: mpls_pe, tags: [pe] }
+
+- name: Management services - NTP, DNS (all routers)
+  hosts: backbone
+  gather_facts: false
+  roles:
+    - { role: mpls_mgmt, tags: [mgmt] }
