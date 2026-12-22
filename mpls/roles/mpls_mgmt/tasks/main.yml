@@ -1,0 +1,33 @@
+---
+# NTP + DNS through vrf MGMT, plus the config archive the TACACS+ rollback needs.
+# ios_config only adds lines, so factory leftovers (pool.ntp.org, time-pnp.cisco.com,
+# 8.8.8.8, attlocal.net) are found first and removed with "no ...".
+- name: Read current NTP / DNS lines
+  cisco.ios.ios_command:
+    commands:
+      - "show running-config | include ^ntp server|^ip name-server|^ip domain name"
+  register: mpls_mgmt_current
+
+- name: Work out which of them are not wanted
+  ansible.builtin.set_fact:
+    mpls_mgmt_stale: >-
+      {{ mpls_mgmt_current.stdout_lines[0]
+         | map('trim') | select('match', '^(ntp server|ip name-server|ip domain name) ')
+         | reject('in', mpls_mgmt_wanted) | map('regex_replace', '^', 'no ') | list }}
+  vars:
+    mpls_mgmt_wanted:
+      - "ip domain name {{ dns_domain }}"
+      - "ip domain name vrf {{ mgmt_vrf }} {{ dns_domain }}"
+      - "ip name-server vrf {{ mgmt_vrf }} {{ dns_server }}"
+      - "ntp server vrf {{ mgmt_vrf }} {{ ntp_server }} prefer"
+
+- name: Remove stale NTP / DNS lines
+  cisco.ios.ios_config:
+    lines: "{{ mpls_mgmt_stale }}"
+    save_when: modified
+  when: mpls_mgmt_stale | length > 0
+
+- name: Push NTP, DNS and config archive
+  cisco.ios.ios_config:
+    src: mgmt.j2
+    save_when: modified

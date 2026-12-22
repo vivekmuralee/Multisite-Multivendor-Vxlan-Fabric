@@ -1,0 +1,11 @@
+! Management services, rendered by Ansible (mpls_mgmt). All through vrf {{ mgmt_vrf }} ({{ mgmt_intf }}).
+! DNS: CoreDNS on the Kubernetes cluster, authoritative for {{ dns_domain }}.
+ip domain name {{ dns_domain }}
+ip domain name vrf {{ mgmt_vrf }} {{ dns_domain }}
+ip name-server vrf {{ mgmt_vrf }} {{ dns_server }}
+! NTP: chrony on the Kubernetes cluster.
+ntp server vrf {{ mgmt_vrf }} {{ ntp_server }} prefer
+! Config archive - needed by "configure terminal revert timer" (tacacs.yml rollback).
+archive
+ path bootflash:archive
+ maximum 5

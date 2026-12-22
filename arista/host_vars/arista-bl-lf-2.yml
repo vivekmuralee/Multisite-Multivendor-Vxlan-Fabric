@@ -9,10 +9,12 @@ uplinks:
 
 host_ports: []
 
-# VRF-lite eBGP to the WAN/MPLS edge, inside vrf PROD. Example:
-#   - interface: Ethernet3
-#     description: "arista-bl-lf-2 -> PE2 (WAN/MPLS edge)"
-#     local_ip: 192.168.200.5/30
-#     peer_ip: 192.168.200.6
-#     peer_asn: 65202
-wan_uplinks: []
+# VRF-lite eBGP to the MPLS PEs: tenant in vrf PROD on the port, DCI underlay
+# on <port>.<dci_vlan> in the default VRF. Other end: mpls/host_vars/PE3.yml, PE4.yml.
+wan_uplinks:
+  - { interface: Ethernet3, pe: PE4, description: "arista-bl-lf-2 -> PE4 (WAN/MPLS edge)",
+      local_ip: 192.168.103.1/30, peer_ip: 192.168.103.2, peer_asn: "{{ backbone_asn }}",
+      dci_local_ip: 192.168.113.1/30, dci_peer_ip: 192.168.113.2 }
+  - { interface: Ethernet4, pe: PE3, description: "arista-bl-lf-2 -> PE3 (WAN/MPLS edge)",
+      local_ip: 192.168.103.5/30, peer_ip: 192.168.103.6, peer_asn: "{{ backbone_asn }}",
+      dci_local_ip: 192.168.113.5/30, dci_peer_ip: 192.168.113.6 }

@@ -111,7 +111,7 @@ nv show vrf default router bgp neighbor           # swp1-swp6 established
 sudo vtysh -c "show bgp summary"
 sudo vtysh -c "show bgp l2vpn evpn summary"       # EVPN AF up to every leaf
 sudo vtysh -c "show bgp ipv4 unicast"             # leaf loopbacks 10.0.0.11-16
-ping -c3 -I lo 10.0.0.11                          # leaf loopback reachable
+ping -c3 -I 10.0.0.1 10.0.0.11                          # leaf loopback reachable
 
 -------------------------------------------------------------------------------
 Step 3 - SNMP monitoring (SNMPv2c, read-only)

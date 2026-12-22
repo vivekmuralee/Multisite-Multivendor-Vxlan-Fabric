@@ -1,0 +1,10 @@
+---
+loopback_ip: 172.16.255.11
+# Each border-leaf cable carries both services: TENANT untagged on the
+# physical port, DCI on <intf>.<dci_vlan>. Addresses mirror
+# cumulus/host_vars/<border leaf>.yml (wan_uplinks), which is the other end.
+ce_handoffs:
+  - { intf: GigabitEthernet2, peer: cl-bl-lf-1, peer_port: swp3, peer_asn: 65015,
+      tenant: { ip: 192.168.100.2, peer_ip: 192.168.100.1 }, dci: { ip: 192.168.110.2, peer_ip: 192.168.110.1 } }
+  - { intf: GigabitEthernet3, peer: cl-bl-lf-2, peer_port: swp3, peer_asn: 65016,
+      tenant: { ip: 192.168.101.2, peer_ip: 192.168.101.1 }, dci: { ip: 192.168.111.2, peer_ip: 192.168.111.1 } }

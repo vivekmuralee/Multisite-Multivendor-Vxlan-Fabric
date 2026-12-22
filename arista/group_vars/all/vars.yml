@@ -53,6 +53,15 @@ vni_mappings:
     name: APP
     anycast_gw_ip: 10.10.20.254/24
 
+# Multisite (Phase 3): L2-only segments stretched to the Cumulus site over the
+# DCI. No SVI / anycast gateway (each site routes in its own VRF), and the
+# route target is fixed at <vni>:<vni> on both vendors - Cumulus would
+# otherwise derive <asn>:<vni>. Keep identical to cumulus/group_vars/all/vars.yml.
+l2_stretched_vnis:
+  - vlan: 50
+    vni: 10050
+    name: DCI_STRETCH
+
 # L3 VNI used for symmetric IRB / inter-subnet routing within the tenant VRF.
 # EOS allocates the L3 VNI's internal VLAN itself - no VLAN is needed here.
 l3vni:

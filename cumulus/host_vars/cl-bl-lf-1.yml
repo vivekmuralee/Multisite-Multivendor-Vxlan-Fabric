@@ -1,4 +1,6 @@
 ---
+# Detected on the switch at run time; used by render.yml (NVUE 5.10+ syntax).
+cumulus_os_version: "5.16.5"
 router_asn: 65015
 loopback_ip: 10.0.0.15/32
 vtep_ip: 10.0.0.15
@@ -11,8 +13,12 @@ wan_uplinks:
     description: "cl-bl-lf-1 -> PE1 (WAN/MPLS edge)"
     local_ip: 192.168.100.1/30
     peer_ip: 192.168.100.2
+    dci_local_ip: 192.168.110.1/30
+    dci_peer_ip: 192.168.110.2
   - interface: swp4
     pe: PE2
     description: "cl-bl-lf-1 -> PE2 (WAN/MPLS edge)"
     local_ip: 192.168.100.5/30
     peer_ip: 192.168.100.6
+    dci_local_ip: 192.168.110.5/30
+    dci_peer_ip: 192.168.110.6

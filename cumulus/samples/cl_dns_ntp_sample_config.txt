@@ -2,7 +2,10 @@
 Hand-apply configuration guide - NTP, DNS and banners (all Cumulus switches)
 ===============================================================================
 Same commands on every switch (cl-sp-1/2, cl-lf-1..4, cl-bl-lf-1/2) except the
-MOTD's second and third lines. NTP and DNS run on the Kubernetes cluster
+MOTD's second and third lines, and except that the border leafs cl-bl-lf-1/2
+run Cumulus Linux 5.16, where NTP and DNS moved under "system" - use the
+"5.16" lines in steps 1 and 2 there (also written out, with the banners, in
+step 10 of cl-bl-lf-1_sample_config.txt / cl-bl-lf-2_sample_config.txt). NTP and DNS run on the Kubernetes cluster
 (kubernetes/README.md, --tags netsvc) and are reached through the management
 VRF (eth0, vrf mgmt):
 
@@ -24,6 +27,8 @@ nv config diff
 # What NTP servers are configured now? (some switches had 8.8.8.8, which is
 # Google DNS, not an NTP server)
 nv config show -o commands | grep "service ntp"
+# 5.16 (cl-bl-lf-1/2):
+#   nv config show -o commands | grep "system ntp"
 
 -------------------------------------------------------------------------------
 Step 1 - NTP
@@ -35,6 +40,12 @@ nv unset service ntp mgmt server 8.8.8.8
 # not minutes.
 nv set service ntp mgmt server 192.168.122.65 iburst on
 
+# 5.16 (cl-bl-lf-1/2) instead - NTP is under "system", the VRF is its own
+# attribute and iburst takes "enabled" (as rendered by nv_underlay.sh.j2):
+#   nv unset system ntp server 8.8.8.8
+#   nv set system ntp vrf mgmt
+#   nv set system ntp server 192.168.122.65 iburst enabled
+
 -------------------------------------------------------------------------------
 Step 2 - DNS
 -------------------------------------------------------------------------------
@@ -42,6 +53,9 @@ Step 2 - DNS
 # NVUE 5.4 has no search-domain setting, so use full names:
 #   ping -I mgmt cl-lf-2.lab.internal     (not: ping cl-lf-2)
 nv set service dns mgmt server 192.168.122.64
+
+# 5.16 (cl-bl-lf-1/2) instead:
+#   nv set system dns server 192.168.122.64
 
 -------------------------------------------------------------------------------
 Step 3 - Banners

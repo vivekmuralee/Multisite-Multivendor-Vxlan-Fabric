@@ -32,7 +32,17 @@
   register: cumulus_tacacs_prediff
   changed_when: false
   check_mode: false
-  failed_when: cumulus_tacacs_prediff.stdout | trim | length > 0
+  failed_when: cumulus_tacacs_prediff.rc not in [0, 1] or cumulus_tacacs_prediff.stdout | trim | length > 0
+
+- name: Detect Cumulus Linux version for NVUE syntax compatibility
+  ansible.builtin.shell: awk -F= '/^VERSION_ID=/{gsub(/"/,"",$2); print $2}' /etc/os-release
+  register: cumulus_os_version_cmd
+  changed_when: false
+  check_mode: false
+
+- name: Set detected Cumulus version fact
+  ansible.builtin.set_fact:
+    cumulus_os_version: "{{ cumulus_os_version_cmd.stdout | trim | default('5.4', true) }}"
 
 - name: Stage TACACS+ configuration
   ansible.builtin.template:
@@ -56,6 +66,8 @@
   register: cumulus_tacacs_diff
   changed_when: false
   check_mode: false
+  # 5.16 exits 1 when something is staged (5.4 exits 0).
+  failed_when: cumulus_tacacs_diff.rc not in [0, 1]
 
 - name: Apply with an automatic rollback timer
   ansible.builtin.command: nv config apply --confirm {{ tacacs_confirm }} -y
@@ -71,11 +83,18 @@
   changed_when: false
   check_mode: false
   when: cumulus_tacacs_apply is changed
-  # "applied" column of the enable row must be on, and a server must be listed
-  # (the output shows "[server] 1", not the IP).
+  # 5.4 prints "enable  on" and "[server] 1"; 5.16 omits enable and lists server by IP.
   failed_when: >-
-    cumulus_tacacs_show.stdout is not regex('(?m)^enable\s+on\s')
-    or '[server]' not in cumulus_tacacs_show.stdout
+    (
+      (cumulus_os_version | default('5.4')) is version('5.10', '>=')
+      and (tacacs_server not in cumulus_tacacs_show.stdout)
+    ) or (
+      (cumulus_os_version | default('5.4')) is version('5.10', '<')
+      and (
+        cumulus_tacacs_show.stdout is not regex('(?m)^enable\s+on\s')
+        or '[server]' not in cumulus_tacacs_show.stdout
+      )
+    )
 
 # Test window: the rollback timer is still running here. Log in from a SECOND
 # session as netadmin / vivek / netops, then come back and press Enter.

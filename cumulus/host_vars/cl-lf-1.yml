@@ -2,3 +2,7 @@
 router_asn: 65011
 loopback_ip: 10.0.0.11/32
 vtep_ip: 10.0.0.11
+
+# Access ports rendered by cumulus_overlay (the older PC ports are hand-configured).
+host_ports:
+  - { interface: swp5, description: PC10-DCI, vlan: 50 }

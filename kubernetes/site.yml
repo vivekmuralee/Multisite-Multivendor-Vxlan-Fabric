@@ -1195,6 +1195,49 @@
       ansible.builtin.debug:
         msg: "{{ (ntp_check.stderr_lines + ntp_check.stdout_lines) | select('search', 'System clock wrong by') | list }}"
 
+# ------------------------------------------------------------------ 16b. ZTP server (nginx)
+- name: ZTP server (nginx) for new Cumulus switches
+  hosts: "{{ groups['k8s_masters'][0] }}"
+  tags: [ztp]
+  environment:
+    KUBECONFIG: /etc/kubernetes/admin.conf
+  tasks:
+    - name: Render ZTP manifests (the Secret contains the TACACS+ shared key)
+      ansible.builtin.template:
+        src: templates/ztp.yaml.j2
+        dest: /root/ztp.yaml
+        mode: "0600"
+      vars:
+        tacacs_key: "{{ lookup('ansible.builtin.password', playbook_dir + '/artifacts/tacacs-key', length=32, chars=['ascii_letters', 'digits']) }}"
+      no_log: true
+
+    - name: Apply ZTP server
+      ansible.builtin.command: kubectl apply -f /root/ztp.yaml
+      register: ztp_apply
+      changed_when: ztp_apply.stdout_lines | reject('search', ' unchanged$') | list | length > 0
+
+    - name: Wait for ZTP rollout
+      ansible.builtin.command: kubectl -n {{ ztp_namespace }} rollout status deployment/ztp --timeout=5m
+      changed_when: false
+
+    - name: Service address
+      ansible.builtin.command: >-
+        kubectl -n {{ ztp_namespace }} get svc ztp
+        -o jsonpath={.status.loadBalancer.ingress[0].ip}
+      register: ztp_svc_ip
+      changed_when: false
+      failed_when: ztp_svc_ip.stdout != ztp_lb_ip
+
+    - name: ZTP script is served and has the Cumulus marker
+      ansible.builtin.shell: |
+        set -e
+        curl -fsS --max-time 5 http://{{ ztp_lb_ip }}/cumulus-ztp.sh | grep -q CUMULUS-AUTOPROVISIONING
+      changed_when: false
+      retries: 6
+      delay: 5
+      register: ztp_fetch
+      until: ztp_fetch.rc == 0
+
 # ------------------------------------------------------------------ 17. Ingress controller (Traefik)
 - name: Traefik ingress controller (default IngressClass, MetalLB IP)
   hosts: "{{ groups['k8s_masters'][0] }}"

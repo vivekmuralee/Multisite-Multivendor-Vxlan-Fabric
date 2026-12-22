@@ -1,0 +1,44 @@
+---
+# Render every switch's NVUE command scripts to build/<host>/ without touching
+# any device, to review a change. The NVUE syntax follows cumulus_os_version:
+# detected from the switch at run time by site.yml, taken from host_vars here
+# (default 5.4).
+#
+# Usage:
+#   ansible-playbook render.yml
+#   ansible-playbook render.yml --limit border_leaf
+
+- name: Render NVUE command scripts locally
+  hosts: fabric
+  gather_facts: false
+  become: false        # local rendering only - ansible.cfg turns become on for the switches
+  tasks:
+    - name: Create build directory
+      ansible.builtin.file:
+        path: "build/{{ inventory_hostname }}"
+        state: directory
+        mode: "0755"
+      delegate_to: localhost
+
+    - name: Render underlay
+      ansible.builtin.template:
+        src: roles/cumulus_underlay/templates/nv_underlay.sh.j2
+        dest: "build/{{ inventory_hostname }}/10-underlay.sh"
+        mode: "0644"
+      delegate_to: localhost
+
+    - name: Render overlay
+      ansible.builtin.template:
+        src: roles/cumulus_overlay/templates/nv_overlay.sh.j2
+        dest: "build/{{ inventory_hostname }}/20-overlay.sh"
+        mode: "0644"
+      when: inventory_hostname in groups['leaf']
+      delegate_to: localhost
+
+    - name: Render border leaf
+      ansible.builtin.template:
+        src: roles/cumulus_border_leaf/templates/nv_border_leaf.sh.j2
+        dest: "build/{{ inventory_hostname }}/30-border_leaf.sh"
+        mode: "0644"
+      when: inventory_hostname in groups['border_leaf']
+      delegate_to: localhost

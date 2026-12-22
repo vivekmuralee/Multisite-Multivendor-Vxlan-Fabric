@@ -64,7 +64,7 @@ The playbook's first play then gives each clone a unique machine-id and SSH host
 ## Run
 ```
 make run VENDOR=kubernetes                      # everything
-make run VENDOR=kubernetes ARGS="--tags prep"   # identity|prep|kubevip|init|join|cni|metallb|kubelet|metrics|disk|cpmetrics|storage|monitoring|snmp|bgp|gnmi|internet|tacacs|netsvc|ingress|certs|gitlab
+make run VENDOR=kubernetes ARGS="--tags prep"   # identity|prep|kubevip|init|join|cni|metallb|kubelet|metrics|disk|cpmetrics|storage|monitoring|snmp|bgp|gnmi|internet|tacacs|netsvc|ztp|ingress|certs|gitlab
 ```
 Sub-steps of `monitoring` that can be run alone: `kubedash` (cluster health dashboard only,
 no Helm upgrade) and `mimir-cleanup` (remove a leftover Mimir install).
@@ -509,6 +509,37 @@ in namespace `netsvc`. Each is 2 replicas on different nodes behind its own Meta
   ntp server 192.168.122.65 prefer         ! or: ntp server vrf Mgmt-intf 192.168.122.65 prefer
   ! verify: show ntp associations / show ntp status / ping arista-sp-1
   ```
+
+## ZTP server for new Cumulus switches (nginx)
+
+`--tags ztp` runs nginx in namespace `ztp` (2 replicas, MetalLB IP **192.168.122.67**, port 80). It serves one
+day-0 script, `http://192.168.122.67/cumulus-ztp.sh`, to the management network only (`ztp_clients`; the
+service keeps the switch source IP, so refused clients show in the access log).
+
+The script picks the switch by the **MAC of eth0** (`ztp_switches` in `group_vars/all.yml`: now cl-bl-lf-1 and
+cl-bl-lf-2) and sets hostname, static management IP, DNS 192.168.122.64, NTP 192.168.122.65, the SSH key for
+`cumulus`, and the banners, then `nv config apply` + `nv config save`. It does **not** configure BGP/EVPN: apply
+`cumulus/samples/<switch>_sample_config.txt` by hand afterwards. It carries no secrets, only a public key.
+
+Run on each new switch console (log in as `cumulus`; the first login asks for a new password):
+
+    sudo ztp -r http://192.168.122.67/cumulus-ztp.sh      # runs now, whatever the ZTP state
+    sudo ztp -s                                           # status of the last run
+
+- **TACACS+ (`ztp_tacacs`):** the last step of the script adds the TACACS+ client (server 192.168.122.63,
+  vrf mgmt, source-ip = the switch mgmt IP, accounting, `cumulus` and `monitor` excluded, order `tacacs local`)
+  and applies it with `nv config apply --confirm 15m`. **It rolls back by itself** unless you test a TACACS+
+  login (`ssh netadmin@<switch>`) and then run on the switch:
+  `nv config apply --confirm-yes ; nv config save`. The day-0 config is saved before this step, so a rollback
+  removes only TACACS+. The step is skipped if :49 is unreachable. The shared key is the Secret `ztp/ztp-secrets`
+  (from `artifacts/tacacs-key`), served at `/tacacs-key` to the management network only, over plain HTTP:
+  set `ztp_tacacs: false` to leave it out and paste the key by hand.
+- **Why not automatic?** libvirt's DHCP on `virbr0` answers every request first and cannot send option 239,
+  so a second DHCP server in the cluster would lose the race. Automatic ZTP needs `dhcp-option=239,<url>`
+  in the libvirt network (restart = outage) or a DHCP server that replaces libvirt's.
+- **New or recreated GNS3 node:** read `ip -br link show eth0` on the switch, put the MAC in `ztp_switches`,
+  re-run `make run VENDOR=kubernetes ARGS="--tags ztp"`.
+- **Check:** `curl http://192.168.122.67/cumulus-ztp.sh`; fetches appear in `kubectl -n ztp logs deploy/ztp`.
 
 ## TACACS+ AAA server (tac_plus-ng)
 

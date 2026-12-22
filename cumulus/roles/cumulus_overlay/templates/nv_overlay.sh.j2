@@ -7,8 +7,8 @@ set -e
 
 # Global EVPN switch: without it NVUE never instantiates the VNIs / L3 VNI
 # (zebra shows no VNIs and vxlan99/br_l3vni are not created).
-nv set evpn enable on
-nv set nve vxlan enable on
+nv set evpn {{ nv_enable }}
+nv set nve vxlan {{ nv_enable }}
 nv set nve vxlan source address {{ vtep_ip }}
 
 {% for m in vni_mappings %}
@@ -16,10 +16,24 @@ nv set nve vxlan source address {{ vtep_ip }}
 nv set bridge domain br_default vlan {{ m.vlan }} vni {{ m.vni }}
 nv set interface vlan{{ m.vlan }} type svi
 nv set interface vlan{{ m.vlan }} vlan {{ m.vlan }}
-nv set interface vlan{{ m.vlan }} ip vrf {{ l3vni.vrf }}
-nv set interface vlan{{ m.vlan }} ip vrr enable on
-nv set interface vlan{{ m.vlan }} ip vrr address {{ m.anycast_gw_ip }}
-nv set interface vlan{{ m.vlan }} ip vrr mac-address {{ anycast_gw_mac }}
+nv set interface vlan{{ m.vlan }} {{ nv_intf_vrf }} {{ l3vni.vrf }}
+nv set interface vlan{{ m.vlan }} {{ nv_ip }} vrr {{ nv_enable }}
+nv set interface vlan{{ m.vlan }} {{ nv_ip }} vrr address {{ m.anycast_gw_ip }}
+nv set interface vlan{{ m.vlan }} {{ nv_ip }} vrr mac-address {{ anycast_gw_mac }}
+{% endfor %}
+
+{% for m in l2_stretched_vnis | default([]) %}
+# {{ m.name }} - VLAN {{ m.vlan }} / VNI {{ m.vni }} - L2 only, stretched to the
+# Arista site over the DCI. Route target pinned to <vni>:<vni> to match Arista.
+nv set bridge domain br_default vlan {{ m.vlan }} vni {{ m.vni }}
+nv set evpn vni {{ m.vni }} route-target both {{ m.vni }}:{{ m.vni }}
+{% endfor %}
+
+{% for p in host_ports | default([]) %}
+# {{ p.description }} - access port, VLAN {{ p.vlan }}
+nv set interface {{ p.interface }} description "{{ p.description }}"
+nv set interface {{ p.interface }} link state up
+nv set interface {{ p.interface }} bridge domain br_default access {{ p.vlan }}
 {% endfor %}
 
 # Tenant VRF - redistributes connected subnets into EVPN type-5, and ties
@@ -27,18 +41,18 @@ nv set interface vlan{{ m.vlan }} ip vrr mac-address {{ anycast_gw_mac }}
 # NVUE builds the L3 VNI's VLAN->VNI mapping and SVI itself from
 # "vrf <X> evpn vlan/vni" - do not also map it under "bridge domain", or
 # apply fails with "VNI <n> configured for bridge br_default already in use".
-nv set vrf {{ l3vni.vrf }} router bgp enable on
-nv set vrf {{ l3vni.vrf }} router bgp address-family ipv4-unicast enable on
-nv set vrf {{ l3vni.vrf }} router bgp address-family ipv4-unicast redistribute connected enable on
-nv set vrf {{ l3vni.vrf }} router bgp address-family l2vpn-evpn enable on
+nv set vrf {{ l3vni.vrf }} router bgp {{ nv_enable }}
+nv set vrf {{ l3vni.vrf }} router bgp address-family ipv4-unicast {{ nv_enable }}
+nv set vrf {{ l3vni.vrf }} router bgp address-family ipv4-unicast redistribute connected {{ nv_enable }}
+nv set vrf {{ l3vni.vrf }} router bgp address-family l2vpn-evpn {{ nv_enable }}
 
 # ECMP inside the tenant vrf. External routes (the WAN default route) arrive
 # as type-5 from both border leafs, and on a border leaf from both PEs - each
 # from a different ASN, so the AS paths never match and BGP would pick one
 # without aspath-ignore.
-nv set vrf {{ l3vni.vrf }} router bgp path-selection multipath aspath-ignore on
+nv set vrf {{ l3vni.vrf }} router bgp path-selection multipath aspath-ignore {{ nv_on }}
 nv set vrf {{ l3vni.vrf }} router bgp address-family ipv4-unicast multipaths ebgp {{ bgp_ecmp }}
 
-nv set vrf {{ l3vni.vrf }} evpn enable on
+nv set vrf {{ l3vni.vrf }} evpn {{ nv_enable }}
 nv set vrf {{ l3vni.vrf }} evpn vlan {{ l3vni.vlan }}
 nv set vrf {{ l3vni.vrf }} evpn vni {{ l3vni.vni }}

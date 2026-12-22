@@ -1,0 +1,32 @@
+---
+# Render every router's config to build/<host>/ without touching any device.
+#
+# Usage:
+#   ansible-playbook render.yml
+#   ansible-playbook render.yml --limit PE1
+
+- name: Render IOS-XE configuration locally
+  hosts: backbone
+  gather_facts: false
+  tasks:
+    - name: Create build directory
+      ansible.builtin.file:
+        path: "build/{{ inventory_hostname }}"
+        state: directory
+        mode: "0755"
+      delegate_to: localhost
+
+    - name: Render core
+      ansible.builtin.template:
+        src: roles/mpls_core/templates/core.j2
+        dest: "build/{{ inventory_hostname }}/10-core.cfg"
+        mode: "0644"
+      delegate_to: localhost
+
+    - name: Render PE services
+      ansible.builtin.template:
+        src: roles/mpls_pe/templates/pe.j2
+        dest: "build/{{ inventory_hostname }}/20-pe.cfg"
+        mode: "0644"
+      when: inventory_hostname in groups['pe']
+      delegate_to: localhost

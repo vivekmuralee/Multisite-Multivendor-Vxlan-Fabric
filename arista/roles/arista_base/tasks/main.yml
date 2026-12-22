@@ -7,19 +7,29 @@
 # Own task + tag so NTP can be pushed on its own:
 #   ansible-playbook site.yml --tags ntp
 # New servers go in first, stale ones are removed after, so the switch is never without one.
+# Also fix "ntp local-interface Management1" (no vrf), which pins NTP to the default VRF
+# and breaks vrf mgmt associations.
+- name: Read configured NTP settings
+  arista.eos.eos_command:
+    commands: ["show running-config | include ^ntp (server|local-interface)"]
+  register: ntp_running
+  tags: [ntp]
+
+- name: Remove default-VRF NTP local-interface binding if present
+  arista.eos.eos_config:
+    lines: ["no ntp local-interface Management1"]
+    save_when: modified
+  when:
+    - ntp_running.stdout_lines[0] | map('trim') | select('match', '^ntp local-interface Management1$') | list | length > 0
+  tags: [ntp]
+
 - name: Push NTP servers
   arista.eos.eos_config:
     src: ntp.j2
     save_when: modified
   tags: [ntp]
 
-# eos_config only adds lines: read the configured servers and remove any not in ntp_servers.
-- name: Read configured NTP servers
-  arista.eos.eos_command:
-    commands: ["show running-config | include ^ntp server"]
-  register: ntp_running
-  tags: [ntp]
-
+# eos_config only adds lines: remove any NTP servers not in ntp_servers.
 - name: Remove NTP servers not in ntp_servers
   arista.eos.eos_config:
     lines: "{{ stale | map('regex_replace', '^', 'no ') | list }}"

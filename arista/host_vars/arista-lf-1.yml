@@ -12,3 +12,4 @@ uplinks:
 host_ports:
   - { interface: Ethernet8, description: PC1, vlan: 10 }
   - { interface: Ethernet9, description: PC2, vlan: 20 }
+  - { interface: Ethernet7, description: PC9-DCI, vlan: 50 }

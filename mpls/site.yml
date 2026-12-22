@@ -1,0 +1,35 @@
+---
+# Build the MPLS backbone between the Cumulus and Arista fabrics on Cisco
+# IOS-XE (CSR1000v): OSPF + LDP core on all routers, MP-BGP vpnv4 between the
+# PEs, and the TENANT / DCI VRF-lite handoffs to the border leafs.
+#
+# Usage:
+#   ansible-playbook site.yml --check --diff       # preview, no changes
+#   ansible-playbook site.yml
+#   ansible-playbook site.yml --tags core          # OSPF/LDP only
+#   ansible-playbook site.yml --tags pe --limit PE1
+#   ansible-playbook site.yml --tags mgmt          # NTP / DNS only
+#
+# TACACS+ is separate, on purpose: ansible-playbook tacacs.yml (one router at a time,
+# with a revert timer).
+#
+# eos/ios_config only add lines: config the templates no longer render
+# (an old IP on a reused port, say) has to be removed by hand.
+
+- name: Configure the MPLS core - loopbacks, core links, OSPF, LDP (all routers)
+  hosts: backbone
+  gather_facts: false
+  roles:
+    - { role: mpls_core, tags: [core] }
+
+- name: Configure PE services - VRFs, border-leaf handoffs, MP-BGP vpnv4 (PEs only)
+  hosts: pe
+  gather_facts: false
+  roles:
+    - { role: mpls_pe, tags: [pe] }
+
+- name: Management services - NTP, DNS (all routers)
+  hosts: backbone
+  gather_facts: false
+  roles:
+    - { role: mpls_mgmt, tags: [mgmt] }

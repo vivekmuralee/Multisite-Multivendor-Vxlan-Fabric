@@ -1,0 +1,5 @@
+---
+- name: Push core - loopback, core links, OSPF, LDP
+  cisco.ios.ios_config:
+    src: core.j2
+    save_when: modified

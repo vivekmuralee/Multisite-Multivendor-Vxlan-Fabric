@@ -3,7 +3,7 @@ vrf instance {{ l3vni.vrf }}
 !
 ip routing vrf {{ l3vni.vrf }}
 !
-{% for m in vni_mappings %}
+{% for m in vni_mappings + (l2_stretched_vnis | default([])) %}
 vlan {{ m.vlan }}
    name {{ m.name }}
 !
@@ -25,7 +25,7 @@ interface Vlan{{ m.vlan }}
 interface Vxlan1
    vxlan source-interface Loopback1
    vxlan udp-port 4789
-{% for m in vni_mappings %}
+{% for m in vni_mappings + (l2_stretched_vnis | default([])) %}
    vxlan vlan {{ m.vlan }} vni {{ m.vni }}
 {% endfor %}
    vxlan vrf {{ l3vni.vrf }} vni {{ l3vni.vni }}
@@ -34,7 +34,8 @@ ip virtual-router mac-address {{ anycast_gw_mac }}
 !
 router bgp {{ router_asn }}
    bgp bestpath as-path multipath-relax
-{% for m in vni_mappings %}
+{# Stretched VNIs get a MAC-VRF like the rest, but no SVI (L2 only). #}
+{% for m in vni_mappings + (l2_stretched_vnis | default([])) %}
    !
    vlan {{ m.vlan }}
       rd {{ router_id }}:{{ m.vni }}

@@ -7,14 +7,29 @@ border_leaf: true
 # (full mesh, see wan_uplinks in host_vars/cl-bl-lf-*.yml) and runs a
 # numbered eBGP session to each one inside the tenant VRF (VRF-lite) - the
 # PEs are outside the fabric's unnumbered underlay domain.
+# PE1/PE2 are the MPLS backbone (mpls/ inventory) - one AS for all PEs, as
+# MP-BGP vpnv4 between them needs. 65101/65102 clashed with arista-lf-1/2.
 wan_pe_routers:
   PE1:
-    asn: 65101
+    asn: 65500
   PE2:
-    asn: 65102
+    asn: 65500
 
-# MTU on the PE-facing links. Jumbo, same as the fabric, so the WAN can
-# carry full-size frames between the Cumulus and Arista sites (multi-site
-# fabric). The PE interfaces must be set to the same MTU - a mismatch lets
-# BGP come up but silently drops large packets.
-wan_mtu: "{{ fabric_mtu }}"
+# MTU on the PE-facing links. The PE interfaces must be set to the same MTU -
+# a mismatch lets BGP come up but silently drops large packets. Not jumbo:
+# the MPLS backbone's CSR1000v NICs top out at ~2032 bytes
+# (mpls/group_vars/all/vars.yml core_mtu). A 1500-byte host frame plus
+# VXLAN (50 B) still fits, so hosts keep MTU 1500 across the DCI.
+wan_mtu: 2000
+
+# Phase 3 - multisite VXLAN. Each WAN cable also carries a dot1q subinterface
+# in the default vrf (PE vrf DCI) that swaps underlay loopbacks between sites,
+# so the leafs build VXLAN tunnels straight to the remote VTEPs.
+dci_vlan: 200
+dci_local_prefixes: [10.0.0.0/24]      # this site: loopbacks (= VTEPs)
+dci_remote_prefixes: [10.255.0.0/16]   # Arista site: Loopback0 router-ids + Loopback1 VTEPs
+# EVPN between the sites: eBGP multihop to the Arista border leafs (their
+# Loopback0). Only routes of l2_stretched_vnis cross.
+dci_evpn_peers:
+  - { name: arista-bl-lf-1, ip: 10.255.0.13, asn: 65103 }
+  - { name: arista-bl-lf-2, ip: 10.255.0.14, asn: 65104 }
