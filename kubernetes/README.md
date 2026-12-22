@@ -334,7 +334,20 @@ Prometheus picks them up automatically.
   http://192.168.122.60/d/cumulus-fabric. Tiles for reachability, port state, traffic and errors;
   BGP sessions (see below); per-switch traffic, SVI (VLAN 10/20/30) and VXLAN (vxlan48/vxlan99)
   traffic; CPU, memory, load and uptime; and a per-port UP/DOWN table. Edit the JSON and re-run
-  `--tags snmp` (the dashboard ships with that tag).
+  `--tags snmp` (the dashboard ships with that tag). Its switch list is limited to `cl-*` targets,
+  because the same exporter also polls the Cisco routers.
+- **Cisco MPLS backbone** (`snmp_mpls_targets`, auth `mpls_v2` = `snmp_mpls_community`, which
+  must match `mpls/group_vars/all/vars.yml`). IOS-XE 16.3 has no gNMI, so SNMP is the telemetry
+  path. Modules `if_mib`, `system`, `cisco_device` (CPU, memory) and `mpls_routing`, written by
+  hand in `templates/snmp-exporter-values.yaml.j2`: BGP4-MIB peers (the PE-PE vpnv4 sessions *and*
+  the VRF sessions to the border leafs), CISCO-BGP4-MIB accepted prefixes, OSPF-MIB neighbors,
+  MPLS-LDP-STD-MIB sessions. Series carry `vendor="cisco"` and `role="p"|"pe"`. Target names
+  are lowercase (`p1` ... `pe4`): the chart names a ServiceMonitor after each one.
+  Dashboard "Cisco MPLS Backbone" (uid `cisco-mpls`, `dashboards/cisco-mpls.json`):
+  http://192.168.122.60/d/cisco-mpls - health tiles, a per-router table, BGP / OSPF / LDP
+  session tables with peer names, interface traffic, errors and status, CPU and memory.
+- The play restarts the exporter after the Helm upgrade: the chart puts no config checksum
+  on the pod, so a new module or auth would otherwise sit unused in the ConfigMap.
 
 ## BGP session monitoring (NVUE REST API)
 SNMP cannot report the fabric's BGP sessions: the underlay is BGP unnumbered, and FRR's BGP4-MIB

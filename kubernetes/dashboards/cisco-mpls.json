@@ -1,0 +1,2456 @@
+{
+  "uid": "cisco-mpls",
+  "title": "Cisco MPLS Backbone",
+  "description": "P/PE routers (CSR1000v IOS-XE 16.3) over SNMP: IF-MIB, CISCO-PROCESS/MEMORY-POOL, BGP4-MIB, CISCO-BGP4-MIB, OSPF-MIB, MPLS-LDP-STD-MIB. Generated - edit kubernetes/dashboards/cisco-mpls.json.",
+  "tags": [
+    "cisco",
+    "mpls",
+    "snmp",
+    "bgp",
+    "ospf",
+    "ldp",
+    "backbone"
+  ],
+  "timezone": "browser",
+  "editable": true,
+  "refresh": "30s",
+  "schemaVersion": 39,
+  "version": 1,
+  "time": {
+    "from": "now-3h",
+    "to": "now"
+  },
+  "templating": {
+    "list": [
+      {
+        "name": "router",
+        "label": "Router",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "prometheus"
+        },
+        "query": {
+          "query": "label_values(sysUpTime{vendor=\"cisco\"}, target)",
+          "refId": "r"
+        },
+        "definition": "label_values(sysUpTime{vendor=\"cisco\"}, target)",
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*",
+        "current": {
+          "selected": true,
+          "text": "All",
+          "value": "$__all"
+        },
+        "refresh": 2,
+        "sort": 1
+      },
+      {
+        "name": "interface",
+        "label": "Interface",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "prometheus"
+        },
+        "query": {
+          "query": "label_values(ifHCInOctets{vendor=\"cisco\",target=~\"$router\",ifName=~\"Gi.*\"}, ifName)",
+          "refId": "i"
+        },
+        "definition": "label_values(ifHCInOctets{vendor=\"cisco\",target=~\"$router\",ifName=~\"Gi.*\"}, ifName)",
+        "multi": true,
+        "includeAll": true,
+        "allValue": "Gi[2-9]",
+        "current": {
+          "selected": true,
+          "text": "All",
+          "value": "$__all"
+        },
+        "refresh": 2,
+        "sort": 1
+      }
+    ]
+  },
+  "annotations": {
+    "list": []
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "row",
+      "title": "Backbone health",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Routers reporting (of 7)",
+      "description": "Routers answering SNMP. A router that is missing has no SNMP config yet or is unreachable.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 1,
+        "w": 4,
+        "h": 4
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "count(sysUpTime{vendor=\"cisco\"}) or vector(0)",
+          "refId": "A",
+          "legendFormat": "",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "background",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 1
+              },
+              {
+                "color": "green",
+                "value": 7
+              }
+            ]
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "OSPF neighbors full",
+      "description": "OSPF area 0 adjacencies in FULL (expected 22 = 11 core links x 2 ends).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 4,
+        "y": 1,
+        "w": 4,
+        "h": 4
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "count(ospfNbrState{vendor=\"cisco\",target=~\"$router\"} == 8) or vector(0)",
+          "refId": "A",
+          "legendFormat": "",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "background",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "OSPF not full",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 1,
+        "w": 4,
+        "h": 4
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "count(ospfNbrState{vendor=\"cisco\",target=~\"$router\"} != 8) or vector(0)",
+          "refId": "A",
+          "legendFormat": "",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "background",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 5,
+      "type": "stat",
+      "title": "LDP sessions operational",
+      "description": "LDP sessions in operational state (one per core link and end).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 1,
+        "w": 4,
+        "h": 4
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "count(mplsLdpSessionState{vendor=\"cisco\",target=~\"$router\"} == 5) or vector(0)",
+          "refId": "A",
+          "legendFormat": "",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "background",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 6,
+      "type": "stat",
+      "title": "BGP sessions established",
+      "description": "PE iBGP vpnv4 sessions plus the VRF sessions to the border leafs.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 1,
+        "w": 4,
+        "h": 4
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "count(bgpPeerState{vendor=\"cisco\",target=~\"$router\"} == 6) or vector(0)",
+          "refId": "A",
+          "legendFormat": "",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "background",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 7,
+      "type": "stat",
+      "title": "BGP not established",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 20,
+        "y": 1,
+        "w": 4,
+        "h": 4
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "count(bgpPeerState{vendor=\"cisco\",target=~\"$router\"} != 6) or vector(0)",
+          "refId": "A",
+          "legendFormat": "",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "background",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 8,
+      "type": "stat",
+      "title": "Links down (admin up)",
+      "description": "Cabled data-plane ports (Gi2-Gi9 with a description - CORE:/CE: from the templates) that are enabled but not up. Unused ports without a description are ignored.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 5,
+        "w": 4,
+        "h": 4
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "count((ifOperStatus{vendor=\"cisco\",target=~\"$router\",ifName=~\"Gi[2-9]\",ifAlias!=\"\"} != 1) and on(target, ifName) (ifAdminStatus{vendor=\"cisco\",target=~\"$router\",ifName=~\"Gi[2-9]\",ifAlias!=\"\"} == 1)) or vector(0)",
+          "refId": "A",
+          "legendFormat": "",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "background",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 9,
+      "type": "stat",
+      "title": "Peak CPU (5 min)",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 4,
+        "y": 5,
+        "w": 4,
+        "h": 4
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "max(cpmCPUTotal5minRev{vendor=\"cisco\",target=~\"$router\"})",
+          "refId": "A",
+          "legendFormat": "",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "background",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 60
+              },
+              {
+                "color": "red",
+                "value": 85
+              }
+            ]
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 10,
+      "type": "stat",
+      "title": "Peak memory used",
+      "description": "Processor memory pool.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 5,
+        "w": 4,
+        "h": 4
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "max(100 * ciscoMemoryPoolUsed{vendor=\"cisco\",target=~\"$router\",ciscoMemoryPoolName=\"Processor\"} / ignoring(ciscoMemoryPoolType) (ciscoMemoryPoolUsed{vendor=\"cisco\",target=~\"$router\",ciscoMemoryPoolName=\"Processor\"} + ciscoMemoryPoolFree{vendor=\"cisco\",target=~\"$router\",ciscoMemoryPoolName=\"Processor\"}))",
+          "refId": "A",
+          "legendFormat": "",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "background",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 75
+              },
+              {
+                "color": "red",
+                "value": 90
+              }
+            ]
+          },
+          "decimals": 1
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 11,
+      "type": "stat",
+      "title": "Traffic in",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 5,
+        "w": 4,
+        "h": 4
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(rate(ifHCInOctets{vendor=\"cisco\",target=~\"$router\",ifName=~\"Gi[2-9]\"}[$__rate_interval])) * 8",
+          "refId": "A",
+          "legendFormat": "",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "background",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bps",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 12,
+      "type": "stat",
+      "title": "Traffic out",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 5,
+        "w": 4,
+        "h": 4
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(rate(ifHCOutOctets{vendor=\"cisco\",target=~\"$router\",ifName=~\"Gi[2-9]\"}[$__rate_interval])) * 8",
+          "refId": "A",
+          "legendFormat": "",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "background",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bps",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 13,
+      "type": "stat",
+      "title": "Errors + discards /s",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 20,
+        "y": 5,
+        "w": 4,
+        "h": 4
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(rate(ifInErrors{vendor=\"cisco\",target=~\"$router\"}[$__rate_interval]) + rate(ifOutErrors{vendor=\"cisco\",target=~\"$router\"}[$__rate_interval]) + rate(ifInDiscards{vendor=\"cisco\",target=~\"$router\"}[$__rate_interval]) + rate(ifOutDiscards{vendor=\"cisco\",target=~\"$router\"}[$__rate_interval])) or vector(0)",
+          "refId": "A",
+          "legendFormat": "",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "background",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 0.01
+              }
+            ]
+          },
+          "decimals": 2
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 14,
+      "type": "table",
+      "title": "Routers",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 9,
+        "w": 24,
+        "h": 8
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "max by (target, role) (sysUpTime{vendor=\"cisco\",target=~\"$router\"}) / 100",
+          "refId": "A",
+          "legendFormat": "",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "max by (target, role) (cpmCPUTotal1minRev{vendor=\"cisco\",target=~\"$router\"})",
+          "refId": "B",
+          "legendFormat": "",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "max by (target, role) (cpmCPUTotal5minRev{vendor=\"cisco\",target=~\"$router\"})",
+          "refId": "C",
+          "legendFormat": "",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "max by (target, role) (100 * ciscoMemoryPoolUsed{vendor=\"cisco\",target=~\"$router\",ciscoMemoryPoolName=\"Processor\"} / ignoring(ciscoMemoryPoolType) (ciscoMemoryPoolUsed{vendor=\"cisco\",target=~\"$router\",ciscoMemoryPoolName=\"Processor\"} + ciscoMemoryPoolFree{vendor=\"cisco\",target=~\"$router\",ciscoMemoryPoolName=\"Processor\"}))",
+          "refId": "D",
+          "legendFormat": "",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "count by (target, role) (ospfNbrState{vendor=\"cisco\",target=~\"$router\"} == 8)",
+          "refId": "E",
+          "legendFormat": "",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "count by (target, role) (mplsLdpSessionState{vendor=\"cisco\",target=~\"$router\"} == 5)",
+          "refId": "F",
+          "legendFormat": "",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "count by (target, role) (bgpPeerState{vendor=\"cisco\",target=~\"$router\"} == 6)",
+          "refId": "G",
+          "legendFormat": "",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "merge",
+          "options": {}
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true
+            },
+            "renameByName": {
+              "target": "Router",
+              "role": "Role",
+              "Value #A": "Uptime",
+              "Value #B": "CPU 1 min",
+              "Value #C": "CPU 5 min",
+              "Value #D": "Memory used",
+              "Value #E": "OSPF full",
+              "Value #F": "LDP operational",
+              "Value #G": "BGP established"
+            },
+            "indexByName": {
+              "target": 0,
+              "role": 1,
+              "Value #A": 2,
+              "Value #B": 3,
+              "Value #C": 4,
+              "Value #D": 5,
+              "Value #E": 6,
+              "Value #F": 7,
+              "Value #G": 8
+            }
+          }
+        }
+      ],
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false
+        },
+        "sortBy": [
+          {
+            "displayName": "Router",
+            "desc": false
+          }
+        ]
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "filterable": true
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Uptime"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "s"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "CPU 1 min"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percent"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "CPU 5 min"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percent"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Memory used"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percent"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 15,
+      "type": "row",
+      "title": "Control plane - BGP, OSPF, LDP",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 17,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 16,
+      "type": "table",
+      "title": "BGP sessions",
+      "description": "BGP4-MIB peers: PE-PE iBGP (vpnv4, AS 65500) and the TENANT / DCI VRF sessions to the border leafs. Prefixes accepted from CISCO-BGP4-MIB (all address families).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 18,
+        "w": 24,
+        "h": 10
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "max by (target, bgpPeerRemoteAddr) (bgpPeerState{vendor=\"cisco\",target=~\"$router\"})",
+          "refId": "A",
+          "legendFormat": "",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "max by (target, bgpPeerRemoteAddr) (bgpPeerRemoteAs{vendor=\"cisco\",target=~\"$router\"})",
+          "refId": "B",
+          "legendFormat": "",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "max by (target, bgpPeerRemoteAddr) (bgpPeerFsmEstablishedTime{vendor=\"cisco\",target=~\"$router\"})",
+          "refId": "C",
+          "legendFormat": "",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum by (target, bgpPeerRemoteAddr) (cbgpPeer2AcceptedPrefixes{vendor=\"cisco\",target=~\"$router\"})",
+          "refId": "D",
+          "legendFormat": "",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "max by (target, bgpPeerRemoteAddr) (increase(bgpPeerFsmEstablishedTransitions{vendor=\"cisco\",target=~\"$router\"}[24h]))",
+          "refId": "E",
+          "legendFormat": "",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "merge",
+          "options": {}
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true
+            },
+            "renameByName": {
+              "target": "Router",
+              "bgpPeerRemoteAddr": "Peer",
+              "Value #A": "State",
+              "Value #B": "Remote AS",
+              "Value #C": "Up / down for",
+              "Value #D": "Prefixes accepted",
+              "Value #E": "Flaps (24h)"
+            },
+            "indexByName": {
+              "target": 0,
+              "bgpPeerRemoteAddr": 1,
+              "Value #A": 2,
+              "Value #B": 3,
+              "Value #C": 4,
+              "Value #D": 5,
+              "Value #E": 6
+            }
+          }
+        }
+      ],
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false
+        },
+        "sortBy": [
+          {
+            "displayName": "Router",
+            "desc": false
+          }
+        ]
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "filterable": true
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "State"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "1": {
+                        "text": "idle",
+                        "color": "red"
+                      },
+                      "2": {
+                        "text": "connect",
+                        "color": "orange"
+                      },
+                      "3": {
+                        "text": "active",
+                        "color": "orange"
+                      },
+                      "4": {
+                        "text": "opensent",
+                        "color": "orange"
+                      },
+                      "5": {
+                        "text": "openconfirm",
+                        "color": "orange"
+                      },
+                      "6": {
+                        "text": "established",
+                        "color": "green"
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Peer"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "172.16.255.1": {
+                        "text": "P1 (172.16.255.1)"
+                      },
+                      "172.16.255.2": {
+                        "text": "P2 (172.16.255.2)"
+                      },
+                      "172.16.255.3": {
+                        "text": "P3 (172.16.255.3)"
+                      },
+                      "172.16.255.11": {
+                        "text": "PE1 (172.16.255.11)"
+                      },
+                      "192.168.100.1": {
+                        "text": "cl-bl-lf-1 (192.168.100.1)"
+                      },
+                      "192.168.101.1": {
+                        "text": "cl-bl-lf-2 (192.168.101.1)"
+                      },
+                      "192.168.110.1": {
+                        "text": "cl-bl-lf-1 (192.168.110.1)"
+                      },
+                      "192.168.111.1": {
+                        "text": "cl-bl-lf-2 (192.168.111.1)"
+                      },
+                      "172.16.255.12": {
+                        "text": "PE2 (172.16.255.12)"
+                      },
+                      "192.168.100.5": {
+                        "text": "cl-bl-lf-1 (192.168.100.5)"
+                      },
+                      "192.168.101.5": {
+                        "text": "cl-bl-lf-2 (192.168.101.5)"
+                      },
+                      "192.168.110.5": {
+                        "text": "cl-bl-lf-1 (192.168.110.5)"
+                      },
+                      "192.168.111.5": {
+                        "text": "cl-bl-lf-2 (192.168.111.5)"
+                      },
+                      "172.16.255.13": {
+                        "text": "PE3 (172.16.255.13)"
+                      },
+                      "192.168.102.5": {
+                        "text": "arista-bl-lf-1 (192.168.102.5)"
+                      },
+                      "192.168.103.5": {
+                        "text": "arista-bl-lf-2 (192.168.103.5)"
+                      },
+                      "192.168.112.5": {
+                        "text": "arista-bl-lf-1 (192.168.112.5)"
+                      },
+                      "192.168.113.5": {
+                        "text": "arista-bl-lf-2 (192.168.113.5)"
+                      },
+                      "172.16.255.14": {
+                        "text": "PE4 (172.16.255.14)"
+                      },
+                      "192.168.102.1": {
+                        "text": "arista-bl-lf-1 (192.168.102.1)"
+                      },
+                      "192.168.103.1": {
+                        "text": "arista-bl-lf-2 (192.168.103.1)"
+                      },
+                      "192.168.112.1": {
+                        "text": "arista-bl-lf-1 (192.168.112.1)"
+                      },
+                      "192.168.113.1": {
+                        "text": "arista-bl-lf-2 (192.168.113.1)"
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Up / down for"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "s"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Flaps (24h)"
+            },
+            "properties": [
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 17,
+      "type": "table",
+      "title": "OSPF neighbors",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 28,
+        "w": 12,
+        "h": 10
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "max by (target, ospfNbrRtrId, ospfNbrIpAddr) (ospfNbrState{vendor=\"cisco\",target=~\"$router\"})",
+          "refId": "A",
+          "legendFormat": "",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "max by (target, ospfNbrRtrId, ospfNbrIpAddr) (increase(ospfNbrEvents{vendor=\"cisco\",target=~\"$router\"}[24h]))",
+          "refId": "B",
+          "legendFormat": "",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "merge",
+          "options": {}
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true
+            },
+            "renameByName": {
+              "target": "Router",
+              "ospfNbrRtrId": "Neighbor",
+              "ospfNbrIpAddr": "Address",
+              "Value #A": "State",
+              "Value #B": "State changes (24h)"
+            },
+            "indexByName": {
+              "target": 0,
+              "ospfNbrRtrId": 1,
+              "ospfNbrIpAddr": 2,
+              "Value #A": 3,
+              "Value #B": 4
+            }
+          }
+        }
+      ],
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false
+        },
+        "sortBy": [
+          {
+            "displayName": "Router",
+            "desc": false
+          }
+        ]
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "filterable": true
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "State"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "1": {
+                        "text": "down",
+                        "color": "red"
+                      },
+                      "2": {
+                        "text": "attempt",
+                        "color": "orange"
+                      },
+                      "3": {
+                        "text": "init",
+                        "color": "orange"
+                      },
+                      "4": {
+                        "text": "2-way",
+                        "color": "orange"
+                      },
+                      "5": {
+                        "text": "exstart",
+                        "color": "orange"
+                      },
+                      "6": {
+                        "text": "exchange",
+                        "color": "orange"
+                      },
+                      "7": {
+                        "text": "loading",
+                        "color": "orange"
+                      },
+                      "8": {
+                        "text": "full",
+                        "color": "green"
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Neighbor"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "172.16.255.1": {
+                        "text": "P1 (172.16.255.1)"
+                      },
+                      "172.16.255.2": {
+                        "text": "P2 (172.16.255.2)"
+                      },
+                      "172.16.255.3": {
+                        "text": "P3 (172.16.255.3)"
+                      },
+                      "172.16.255.11": {
+                        "text": "PE1 (172.16.255.11)"
+                      },
+                      "192.168.100.1": {
+                        "text": "cl-bl-lf-1 (192.168.100.1)"
+                      },
+                      "192.168.101.1": {
+                        "text": "cl-bl-lf-2 (192.168.101.1)"
+                      },
+                      "192.168.110.1": {
+                        "text": "cl-bl-lf-1 (192.168.110.1)"
+                      },
+                      "192.168.111.1": {
+                        "text": "cl-bl-lf-2 (192.168.111.1)"
+                      },
+                      "172.16.255.12": {
+                        "text": "PE2 (172.16.255.12)"
+                      },
+                      "192.168.100.5": {
+                        "text": "cl-bl-lf-1 (192.168.100.5)"
+                      },
+                      "192.168.101.5": {
+                        "text": "cl-bl-lf-2 (192.168.101.5)"
+                      },
+                      "192.168.110.5": {
+                        "text": "cl-bl-lf-1 (192.168.110.5)"
+                      },
+                      "192.168.111.5": {
+                        "text": "cl-bl-lf-2 (192.168.111.5)"
+                      },
+                      "172.16.255.13": {
+                        "text": "PE3 (172.16.255.13)"
+                      },
+                      "192.168.102.5": {
+                        "text": "arista-bl-lf-1 (192.168.102.5)"
+                      },
+                      "192.168.103.5": {
+                        "text": "arista-bl-lf-2 (192.168.103.5)"
+                      },
+                      "192.168.112.5": {
+                        "text": "arista-bl-lf-1 (192.168.112.5)"
+                      },
+                      "192.168.113.5": {
+                        "text": "arista-bl-lf-2 (192.168.113.5)"
+                      },
+                      "172.16.255.14": {
+                        "text": "PE4 (172.16.255.14)"
+                      },
+                      "192.168.102.1": {
+                        "text": "arista-bl-lf-1 (192.168.102.1)"
+                      },
+                      "192.168.103.1": {
+                        "text": "arista-bl-lf-2 (192.168.103.1)"
+                      },
+                      "192.168.112.1": {
+                        "text": "arista-bl-lf-1 (192.168.112.1)"
+                      },
+                      "192.168.113.1": {
+                        "text": "arista-bl-lf-2 (192.168.113.1)"
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "State changes (24h)"
+            },
+            "properties": [
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 18,
+      "type": "table",
+      "title": "LDP sessions",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 28,
+        "w": 12,
+        "h": 10
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "max by (target, ldpPeerLsrId) (mplsLdpSessionState{vendor=\"cisco\",target=~\"$router\"})",
+          "refId": "A",
+          "legendFormat": "",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "merge",
+          "options": {}
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true
+            },
+            "renameByName": {
+              "target": "Router",
+              "ldpPeerLsrId": "Peer",
+              "Value": "State"
+            },
+            "indexByName": {
+              "target": 0,
+              "ldpPeerLsrId": 1,
+              "Value": 2
+            }
+          }
+        }
+      ],
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false
+        },
+        "sortBy": [
+          {
+            "displayName": "Router",
+            "desc": false
+          }
+        ]
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "filterable": true
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "State"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "1": {
+                        "text": "nonexistent",
+                        "color": "red"
+                      },
+                      "2": {
+                        "text": "initialized",
+                        "color": "orange"
+                      },
+                      "3": {
+                        "text": "openrec",
+                        "color": "orange"
+                      },
+                      "4": {
+                        "text": "opensent",
+                        "color": "orange"
+                      },
+                      "5": {
+                        "text": "operational",
+                        "color": "green"
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Peer"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "172.16.255.1": {
+                        "text": "P1 (172.16.255.1)"
+                      },
+                      "172.16.255.2": {
+                        "text": "P2 (172.16.255.2)"
+                      },
+                      "172.16.255.3": {
+                        "text": "P3 (172.16.255.3)"
+                      },
+                      "172.16.255.11": {
+                        "text": "PE1 (172.16.255.11)"
+                      },
+                      "192.168.100.1": {
+                        "text": "cl-bl-lf-1 (192.168.100.1)"
+                      },
+                      "192.168.101.1": {
+                        "text": "cl-bl-lf-2 (192.168.101.1)"
+                      },
+                      "192.168.110.1": {
+                        "text": "cl-bl-lf-1 (192.168.110.1)"
+                      },
+                      "192.168.111.1": {
+                        "text": "cl-bl-lf-2 (192.168.111.1)"
+                      },
+                      "172.16.255.12": {
+                        "text": "PE2 (172.16.255.12)"
+                      },
+                      "192.168.100.5": {
+                        "text": "cl-bl-lf-1 (192.168.100.5)"
+                      },
+                      "192.168.101.5": {
+                        "text": "cl-bl-lf-2 (192.168.101.5)"
+                      },
+                      "192.168.110.5": {
+                        "text": "cl-bl-lf-1 (192.168.110.5)"
+                      },
+                      "192.168.111.5": {
+                        "text": "cl-bl-lf-2 (192.168.111.5)"
+                      },
+                      "172.16.255.13": {
+                        "text": "PE3 (172.16.255.13)"
+                      },
+                      "192.168.102.5": {
+                        "text": "arista-bl-lf-1 (192.168.102.5)"
+                      },
+                      "192.168.103.5": {
+                        "text": "arista-bl-lf-2 (192.168.103.5)"
+                      },
+                      "192.168.112.5": {
+                        "text": "arista-bl-lf-1 (192.168.112.5)"
+                      },
+                      "192.168.113.5": {
+                        "text": "arista-bl-lf-2 (192.168.113.5)"
+                      },
+                      "172.16.255.14": {
+                        "text": "PE4 (172.16.255.14)"
+                      },
+                      "192.168.102.1": {
+                        "text": "arista-bl-lf-1 (192.168.102.1)"
+                      },
+                      "192.168.103.1": {
+                        "text": "arista-bl-lf-2 (192.168.103.1)"
+                      },
+                      "192.168.112.1": {
+                        "text": "arista-bl-lf-1 (192.168.112.1)"
+                      },
+                      "192.168.113.1": {
+                        "text": "arista-bl-lf-2 (192.168.113.1)"
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 19,
+      "type": "timeseries",
+      "title": "BGP updates received /s",
+      "description": "Route churn: a burst here means a peer re-sent its table or something flapped.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 38,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum by (target, bgpPeerRemoteAddr) (rate(bgpPeerInUpdates{vendor=\"cisco\",target=~\"$router\"}[$__rate_interval]))",
+          "refId": "A",
+          "legendFormat": "{{target}} <- {{bgpPeerRemoteAddr}}"
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 20,
+      "type": "timeseries",
+      "title": "BGP session uptime",
+      "description": "A drop to zero is a session reset.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 38,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "max by (target, bgpPeerRemoteAddr) (bgpPeerFsmEstablishedTime{vendor=\"cisco\",target=~\"$router\"}) and on(target, bgpPeerRemoteAddr) (bgpPeerState{vendor=\"cisco\",target=~\"$router\"} == 6)",
+          "refId": "A",
+          "legendFormat": "{{target}} - {{bgpPeerRemoteAddr}}"
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 21,
+      "type": "row",
+      "title": "Interfaces",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 46,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 22,
+      "type": "timeseries",
+      "title": "Traffic in ($interface)",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 47,
+        "w": 12,
+        "h": 9
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "rate(ifHCInOctets{vendor=\"cisco\",target=~\"$router\",ifName=~\"$interface\"}[$__rate_interval]) * 8",
+          "refId": "A",
+          "legendFormat": "{{target}} {{ifName}} {{ifAlias}}"
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bps",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 23,
+      "type": "timeseries",
+      "title": "Traffic out ($interface)",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 47,
+        "w": 12,
+        "h": 9
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "rate(ifHCOutOctets{vendor=\"cisco\",target=~\"$router\",ifName=~\"$interface\"}[$__rate_interval]) * 8",
+          "refId": "A",
+          "legendFormat": "{{target}} {{ifName}} {{ifAlias}}"
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bps",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 24,
+      "type": "timeseries",
+      "title": "Errors and discards /s",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 56,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "rate(ifInErrors{vendor=\"cisco\",target=~\"$router\",ifName=~\"$interface\"}[$__rate_interval]) + rate(ifOutErrors{vendor=\"cisco\",target=~\"$router\",ifName=~\"$interface\"}[$__rate_interval])",
+          "refId": "A",
+          "legendFormat": "{{target}} {{ifName}} errors"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "rate(ifInDiscards{vendor=\"cisco\",target=~\"$router\",ifName=~\"$interface\"}[$__rate_interval]) + rate(ifOutDiscards{vendor=\"cisco\",target=~\"$router\",ifName=~\"$interface\"}[$__rate_interval])",
+          "refId": "B",
+          "legendFormat": "{{target}} {{ifName}} discards"
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 25,
+      "type": "table",
+      "title": "Interface status",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 56,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "max by (target, ifName, ifAlias) (ifOperStatus{vendor=\"cisco\",target=~\"$router\",ifName=~\"$interface\"})",
+          "refId": "A",
+          "legendFormat": "",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "max by (target, ifName, ifAlias) (ifAdminStatus{vendor=\"cisco\",target=~\"$router\",ifName=~\"$interface\"})",
+          "refId": "B",
+          "legendFormat": "",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "max by (target, ifName, ifAlias) (ifHighSpeed{vendor=\"cisco\",target=~\"$router\",ifName=~\"$interface\"})",
+          "refId": "C",
+          "legendFormat": "",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "merge",
+          "options": {}
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true
+            },
+            "renameByName": {
+              "target": "Router",
+              "ifName": "Port",
+              "ifAlias": "Description",
+              "Value #A": "Oper",
+              "Value #B": "Admin",
+              "Value #C": "Speed (Mb/s)"
+            },
+            "indexByName": {
+              "target": 0,
+              "ifName": 1,
+              "ifAlias": 2,
+              "Value #A": 3,
+              "Value #B": 4,
+              "Value #C": 5
+            }
+          }
+        }
+      ],
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false
+        },
+        "sortBy": [
+          {
+            "displayName": "Router",
+            "desc": false
+          }
+        ]
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "filterable": true
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Oper"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "1": {
+                        "text": "up",
+                        "color": "green"
+                      },
+                      "2": {
+                        "text": "down",
+                        "color": "red"
+                      },
+                      "3": {
+                        "text": "testing",
+                        "color": "orange"
+                      },
+                      "5": {
+                        "text": "dormant",
+                        "color": "orange"
+                      },
+                      "7": {
+                        "text": "lowerLayerDown",
+                        "color": "red"
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Admin"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "1": {
+                        "text": "up",
+                        "color": "green"
+                      },
+                      "2": {
+                        "text": "down",
+                        "color": "red"
+                      },
+                      "3": {
+                        "text": "testing",
+                        "color": "orange"
+                      },
+                      "5": {
+                        "text": "dormant",
+                        "color": "orange"
+                      },
+                      "7": {
+                        "text": "lowerLayerDown",
+                        "color": "red"
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 26,
+      "type": "row",
+      "title": "System",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 64,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 27,
+      "type": "timeseries",
+      "title": "CPU (1 min average)",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 65,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "max by (target) (cpmCPUTotal1minRev{vendor=\"cisco\",target=~\"$router\"})",
+          "refId": "A",
+          "legendFormat": "{{target}}"
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            }
+          },
+          "max": 100,
+          "min": 0
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 28,
+      "type": "timeseries",
+      "title": "Processor memory used",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 65,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "max by (target) (100 * ciscoMemoryPoolUsed{vendor=\"cisco\",target=~\"$router\",ciscoMemoryPoolName=\"Processor\"} / ignoring(ciscoMemoryPoolType) (ciscoMemoryPoolUsed{vendor=\"cisco\",target=~\"$router\",ciscoMemoryPoolName=\"Processor\"} + ciscoMemoryPoolFree{vendor=\"cisco\",target=~\"$router\",ciscoMemoryPoolName=\"Processor\"}))",
+          "refId": "A",
+          "legendFormat": "{{target}}"
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            }
+          },
+          "max": 100,
+          "min": 0
+        },
+        "overrides": []
+      }
+    }
+  ]
+}

@@ -1,11 +1,83 @@
 # prometheus-snmp-exporter values (rendered by Ansible, tag: snmp)
 # "config" replaces the bundled snmp.yml, so the bundled one (all the default modules,
-# e.g. if_mib) is loaded as a second --config.file; the exporter merges the two.
+# e.g. if_mib, cisco_device) is loaded as a second --config.file; the exporter merges the two.
 config: |-
   auths:
     cumulus_v2:
       community: {{ snmp_community }}
       version: 2
+    mpls_v2:
+      community: {{ snmp_mpls_community }}
+      version: 2
+  modules:
+    # Cisco IOS-XE routing state, hand-written (no generator run): standard BGP4-MIB, OSPF-MIB,
+    # MPLS-LDP-STD-MIB, plus CISCO-BGP4-MIB for per-address-family prefix counts (vpnv4).
+    # BGP4-MIB / CISCO-BGP4-MIB only list global-table peers (the PE-PE vpnv4 sessions); the
+    # VRF sessions to the border leafs are not in any MIB on 16.3.
+    mpls_routing:
+      walk:
+        - 1.3.6.1.2.1.15.3.1             # bgpPeerTable
+        - 1.3.6.1.4.1.9.9.187.1.2.8.1.1  # cbgpPeer2AcceptedPrefixes
+        - 1.3.6.1.2.1.14.10.1            # ospfNbrTable
+        - 1.3.6.1.2.1.10.166.4.1.3.3.1.2 # mplsLdpSessionState (column 2; column 1 is its last-change time)
+      metrics:
+{% for m in [('bgpPeerState', 2, 'gauge', 'BGP FSM state: 1 idle, 2 connect, 3 active, 4 opensent, 5 openconfirm, 6 established'),
+             ('bgpPeerAdminStatus', 3, 'gauge', '1 stop, 2 start'),
+             ('bgpPeerRemoteAs', 9, 'gauge', 'Remote AS'),
+             ('bgpPeerInUpdates', 10, 'counter', 'UPDATE messages received'),
+             ('bgpPeerOutUpdates', 11, 'counter', 'UPDATE messages sent'),
+             ('bgpPeerInTotalMessages', 12, 'counter', 'Messages received'),
+             ('bgpPeerOutTotalMessages', 13, 'counter', 'Messages sent'),
+             ('bgpPeerFsmEstablishedTransitions', 15, 'counter', 'Times the session went to established'),
+             ('bgpPeerFsmEstablishedTime', 16, 'gauge', 'Seconds in (or since leaving) established')] %}
+        - name: {{ m[0] }}
+          oid: 1.3.6.1.2.1.15.3.1.{{ m[1] }}
+          type: {{ m[2] }}
+          help: {{ m[3] | to_json }}
+          indexes:
+            - { labelname: bgpPeerRemoteAddr, type: InetAddressIPv4 }
+{% endfor %}
+        - name: cbgpPeer2AcceptedPrefixes
+          oid: 1.3.6.1.4.1.9.9.187.1.2.8.1.1
+          type: gauge
+          help: Prefixes accepted from the peer, per AFI/SAFI (afi 1 = ipv4; safi 128 = vpn, 1 = unicast)
+          indexes:
+            - { labelname: bgpPeerRemoteAddr, type: InetAddress }
+            - { labelname: afi, type: gauge }
+            - { labelname: safi, type: gauge }
+        - name: ospfNbrState
+          oid: 1.3.6.1.2.1.14.10.1.6
+          type: gauge
+          help: "OSPF neighbor state: 1 down, 2 attempt, 3 init, 4 twoWay, 5 exchangeStart, 6 exchange, 7 loading, 8 full"
+          indexes:
+            - { labelname: ospfNbrIpAddr, type: InetAddressIPv4 }
+            - { labelname: ospfNbrAddressLessIndex, type: gauge }
+          lookups:
+            - labels: [ospfNbrIpAddr, ospfNbrAddressLessIndex]
+              labelname: ospfNbrRtrId
+              oid: 1.3.6.1.2.1.14.10.1.3
+              type: InetAddressIPv4
+        - name: ospfNbrEvents
+          oid: 1.3.6.1.2.1.14.10.1.7
+          type: counter
+          help: OSPF neighbor state changes
+          indexes:
+            - { labelname: ospfNbrIpAddr, type: InetAddressIPv4 }
+            - { labelname: ospfNbrAddressLessIndex, type: gauge }
+        # LDP IDs are 6-byte strings (4-byte LSR ID + 2-byte label space) used fixed-size in
+        # the index, so each reads as an IPv4 address plus two label-space sub-ids.
+        - name: mplsLdpSessionState
+          oid: 1.3.6.1.2.1.10.166.4.1.3.3.1.2
+          type: gauge
+          help: "LDP session state: 1 nonexistent, 2 initialized, 3 openrec, 4 opensent, 5 operational"
+          indexes:
+            - { labelname: ldpLocalLsrId, type: InetAddressIPv4 }
+            - { labelname: ldpLocalLs1, type: gauge }
+            - { labelname: ldpLocalLs2, type: gauge }
+            - { labelname: ldpEntityIndex, type: gauge }
+            - { labelname: ldpPeerLsrId, type: InetAddressIPv4 }
+            - { labelname: ldpPeerLs1, type: gauge }
+            - { labelname: ldpPeerLs2, type: gauge }
 
 extraArgs:
   - --config.file=/etc/snmp_exporter/snmp.yml
@@ -19,9 +91,18 @@ serviceMonitor:
   module: {{ snmp_modules | to_json }}
   auth:
     - cumulus_v2
-  # The chart labels every series with target=<name below> and instance=<switch IP>.
+  # The chart labels every series with target=<name below> and instance=<device IP>.
   params:
 {% for t in snmp_targets %}
     - name: {{ t.name }}
       target: {{ t.target }}
+{% endfor %}
+{% for t in snmp_mpls_targets %}
+    - name: {{ t.name }}
+      target: {{ t.target }}
+      module: {{ snmp_mpls_modules | to_json }}
+      auth: [mpls_v2]
+      additionalMetricsRelabels:
+        vendor: cisco
+        role: {{ t.role }}
 {% endfor %}

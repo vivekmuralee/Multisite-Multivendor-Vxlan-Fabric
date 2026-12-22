@@ -31,10 +31,10 @@
           "uid": "prometheus"
         },
         "query": {
-          "query": "label_values(ifHCInOctets, target)",
+          "query": "label_values(ifHCInOctets{target=~\"cl-.*\"}, target)",
           "refId": "sw"
         },
-        "definition": "label_values(ifHCInOctets, target)",
+        "definition": "label_values(ifHCInOctets{target=~\"cl-.*\"}, target)",
         "multi": true,
         "includeAll": true,
         "allValue": ".*",
@@ -120,7 +120,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "count(sysUpTime)",
+          "expr": "count(sysUpTime{target=~\"cl-.*\"})",
           "legendFormat": "",
           "refId": "A"
         }

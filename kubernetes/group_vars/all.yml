@@ -75,6 +75,19 @@ snmp_targets:
   - { name: cl-lf-4,    target: 192.168.122.37 }
   - { name: cl-bl-lf-1, target: 192.168.122.38 }
   - { name: cl-bl-lf-2, target: 192.168.122.39 }
+# Cisco MPLS backbone (mpls/): IOS-XE 16.3 has no gNMI / model-driven telemetry (16.6+), so it
+# is polled over SNMP too. Community = snmp_community in mpls/group_vars/all/vars.yml; the
+# routers' SNMP_RO ACL only answers the management subnet.
+snmp_mpls_community: mpls-bb-ro
+snmp_mpls_modules: [if_mib, system, cisco_device, mpls_routing]   # + CPU/memory (cisco_device), BGP/OSPF/LDP
+snmp_mpls_targets:
+  - { name: p1,  target: 192.168.122.20, role: p }
+  - { name: p2,  target: 192.168.122.21, role: p }
+  - { name: p3,  target: 192.168.122.16, role: p }
+  - { name: pe1, target: 192.168.122.18, role: pe }
+  - { name: pe2, target: 192.168.122.19, role: pe }
+  - { name: pe3, target: 192.168.122.22, role: pe }
+  - { name: pe4, target: 192.168.122.23, role: pe }
 
 # JSON exporter: polls the NVUE REST API on each Cumulus switch (HTTPS :8765, read-only
 # "monitor" user, nvue-monitor role) for BGP session state. SNMP cannot do this: the

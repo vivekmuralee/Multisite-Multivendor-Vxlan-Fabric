@@ -450,6 +450,23 @@ Default gateway is the anycast `.254` of the host's own subnet. In GNS3 use a Do
 appliance (for example `gns3/ubuntu`, or Alpine with `apk add iperf3 hping3`) and wire
 each to the port above.
 
+In this lab PC1 and PC4 are the `MicroCoreLinux-PC1` / `MicroCoreLinux-PC4` VMs (TinyCore,
+console login `gns3`/`gns3`, ping, traceroute and iperf3 included); PC2 and PC3 are VPCS.
+The MicroCore address is set at boot by `/opt/bootlocal.sh`, kept with `filetool.sh -b`:
+
+```
+pkill udhcpc
+ifconfig eth0 10.10.10.11 netmask 255.255.255.0 up     # PC4: 10.10.20.12
+route add default gw 10.10.10.254                      # PC4: 10.10.20.254
+```
+
+Write the file with `printf ... | sudo tee /opt/bootlocal.sh`, not a heredoc pasted into the
+console (that left stray `EOF` lines in it once), then run `filetool.sh -b` - without it the
+change is lost at reboot. A default route (not just 10.10.0.0/16) also lets these hosts
+reach the Cumulus site through the MPLS DCI: `ping 10.20.10.10` from PC1 reaches PC5 on cl-lf-1.
+VLAN 50 (VNI 10050, 10.50.50.0/24) is a pure L2 stretch with no gateway, so routed hosts
+cannot reach PC9/PC10 - that is by design.
+
 | Test | Pair | Path exercised |
 |---|---|---|
 | L2 (same VNI) | PC1 -> PC3 | VNI 10010, lf-1 -> spines -> lf-2 |

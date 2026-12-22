@@ -28,7 +28,7 @@
   roles:
     - { role: mpls_pe, tags: [pe] }
 
-- name: Management services - NTP, DNS (all routers)
+- name: Management services - NTP, DNS, SNMP (all routers)
   hosts: backbone
   gather_facts: false
   roles:
