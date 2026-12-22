@@ -563,14 +563,22 @@
   hosts: k8s
   tags: [disk]
   tasks:
+    # kubeworker-4/5 are built from the Ubuntu cloud image: plain ext4 root on /dev/vda1, grown
+    # by cloud-init at first boot. Only the installer-built nodes have the LVM root.
+    - name: Root LV present
+      ansible.builtin.stat:
+        path: "{{ root_lv }}"
+      register: root_lv_stat
+
     - name: Free extents in the root VG
       ansible.builtin.shell: vgs --noheadings -o vg_free_count "$(lvs --noheadings -o vg_name {{ root_lv }} | xargs)" | xargs
       register: vg_free
       changed_when: false
+      when: root_lv_stat.stat.exists
 
     - name: Extend root LV and filesystem (online)
       ansible.builtin.command: lvextend -r -l +100%FREE {{ root_lv }}
-      when: vg_free.stdout | int > 0
+      when: root_lv_stat.stat.exists and vg_free.stdout | int > 0
 
 # ------------------------------------------------------------------ 11. control-plane metrics
 - name: Expose control-plane metrics endpoints for Prometheus
@@ -1466,3 +1474,145 @@
     - name: Show
       ansible.builtin.debug:
         msg: "{{ gitlab_state.stdout_lines + ['', 'https://' ~ gitlab_host ~ '  user: root  password: kubernetes/artifacts/gitlab-root-password'] }}"
+
+# ------------------------------------------------------------------ NetBox
+- name: NetBox (IPAM / DCIM) behind Traefik
+  hosts: "{{ groups['k8s_masters'][0] }}"
+  tags: [netbox]
+  environment:
+    KUBECONFIG: /etc/kubernetes/admin.conf
+  vars:
+    _pw: "{{ playbook_dir }}/artifacts"
+    netbox_admin_password: "{{ lookup('ansible.builtin.password', _pw + '/netbox-admin-password', length=24, chars=['ascii_letters', 'digits']) }}"
+    netbox_admin_api_token: "{{ lookup('ansible.builtin.password', _pw + '/netbox-admin-api-token', length=40, chars=['digits', 'abcdef']) }}"
+    netbox_admin_api_key: "{{ lookup('ansible.builtin.password', _pw + '/netbox-admin-api-key', length=12, chars=['ascii_letters', 'digits']) }}"
+    netbox_db_password: "{{ lookup('ansible.builtin.password', _pw + '/netbox-db-password', length=32, chars=['ascii_letters', 'digits']) }}"
+    netbox_valkey_password: "{{ lookup('ansible.builtin.password', _pw + '/netbox-valkey-password', length=32, chars=['ascii_letters', 'digits']) }}"
+    netbox_secret_key: "{{ lookup('ansible.builtin.password', _pw + '/netbox-secret-key', length=64, chars=['ascii_letters', 'digits']) }}"
+    netbox_api_token_pepper: "{{ lookup('ansible.builtin.password', _pw + '/netbox-api-token-pepper', length=64, chars=['ascii_letters', 'digits']) }}"
+  tasks:
+    - name: Render backend manifests (the Secrets contain the generated passwords)
+      ansible.builtin.template:
+        src: templates/netbox-backend.yaml.j2
+        dest: /root/netbox-backend.yaml
+        mode: "0600"
+
+    - name: Apply namespace, secrets, PostgreSQL, Valkey, backup job and routes
+      ansible.builtin.command: kubectl apply -f /root/netbox-backend.yaml
+      register: netbox_apply
+      changed_when: "'created' in netbox_apply.stdout or 'configured' in netbox_apply.stdout"
+
+    - name: PostgreSQL and Valkey ready
+      ansible.builtin.shell: |
+        set -e
+        kubectl -n {{ netbox_namespace }} rollout status statefulset/netbox-postgres --timeout=5m
+        kubectl -n {{ netbox_namespace }} rollout status deploy/netbox-valkey --timeout=3m
+      changed_when: false
+
+    - name: Helm values
+      ansible.builtin.template:
+        src: templates/netbox-values.yaml.j2
+        dest: /root/netbox-values.yaml
+        mode: "0600"
+
+    - name: Helm repo
+      ansible.builtin.shell: |
+        helm repo add netbox https://charts.netbox.oss.netboxlabs.com/ --force-update >/dev/null
+        helm repo update netbox >/dev/null
+      changed_when: false
+
+    # No --wait: the first start runs every database migration (~10 min here), which outlasts
+    # the Deployment's 600 s progressDeadlineSeconds (not settable in the chart), and Helm then
+    # reports "Progress deadline exceeded" although the pod comes up. Wait on Available instead.
+    - name: Install / upgrade NetBox
+      ansible.builtin.command: >
+        helm upgrade --install netbox netbox/netbox
+        --namespace {{ netbox_namespace }}
+        --version {{ netbox_chart_version }}
+        -f /root/netbox-values.yaml
+        --timeout 5m
+      changed_when: true
+
+    - name: NetBox web available (migrations finished)
+      ansible.builtin.command: >
+        kubectl -n {{ netbox_namespace }} wait --for=condition=Available deploy/netbox --timeout=25m
+      changed_when: false
+
+    # The worker's init container runs "kubectl rollout status" on the web Deployment; if that
+    # rollout passed its progress deadline the init container failed and is now in back-off.
+    - name: NetBox worker available (restart it if its init container gave up)
+      ansible.builtin.shell: |
+        set -e
+        ns={{ netbox_namespace }}
+        if ! kubectl -n $ns wait --for=condition=Available deploy/netbox-worker --timeout=60s >/dev/null 2>&1; then
+          kubectl -n $ns rollout restart deploy/netbox-worker
+          kubectl -n $ns wait --for=condition=Available deploy/netbox-worker --timeout=10m
+          echo restarted
+        fi
+      register: netbox_worker
+      changed_when: "'restarted' in netbox_worker.stdout"
+
+    - name: Login page over HTTPS through Traefik (verified against the lab CA)
+      ansible.builtin.command: >
+        curl -sS -o /dev/null -w '%{http_code}' --cacert /root/lab-root-ca.crt
+        --resolve {{ netbox_host }}:443:{{ traefik_lb_ip }}
+        https://{{ netbox_host }}/login/
+      register: netbox_https
+      changed_when: false
+      retries: 12
+      delay: 10
+      until: netbox_https.rc == 0 and netbox_https.stdout == '200'
+
+    # NetBox 4.5+ v2 tokens need a key and a token; the chart only passes the token, so the
+    # image's super_user.py creates none. Create it here (idempotent). The token itself is read
+    # inside the pod from the mounted netbox-superuser Secret, never put on a command line.
+    - name: Admin API token (v2, key from artifacts/netbox-admin-api-key)
+      ansible.builtin.command:
+        argv:
+          - kubectl
+          - -n
+          - "{{ netbox_namespace }}"
+          - exec
+          - deploy/netbox
+          - -c
+          - netbox
+          - --
+          - /opt/netbox/netbox/manage.py
+          - shell
+          - -c
+          - |
+            from users.choices import TokenVersionChoices
+            from users.models import Token, User
+            u = User.objects.get(username="{{ netbox_admin_user }}")
+            if Token.objects.filter(user=u, key="{{ netbox_admin_api_key }}").exists():
+                print("token-exists")
+            else:
+                tok = open("/run/secrets/superuser_api_token").readline().strip()
+                Token.objects.create(user=u, token=tok, version=TokenVersionChoices.V2,
+                                     key="{{ netbox_admin_api_key }}", description="Ansible / automation (admin)")
+                print("token-created")
+      register: netbox_token
+      changed_when: "'token-created' in netbox_token.stdout"
+      failed_when: "'token-' not in netbox_token.stdout"
+
+    - name: API answers for the admin token
+      ansible.builtin.shell: >
+        curl -sS --cacert /root/lab-root-ca.crt --resolve {{ netbox_host }}:443:{{ traefik_lb_ip }}
+        -H "Authorization: Bearer nbt_$NB_KEY.$NB_TOKEN" -H 'Accept: application/json'
+        https://{{ netbox_host }}/api/status/ | python3 -c 'import json,sys; print(json.load(sys.stdin)["netbox-version"])'
+      environment:
+        NB_KEY: "{{ netbox_admin_api_key }}"
+        NB_TOKEN: "{{ netbox_admin_api_token }}"
+      register: netbox_api
+      changed_when: false
+
+    - name: Pods, volumes and routes
+      ansible.builtin.shell: |
+        kubectl -n {{ netbox_namespace }} get pods,svc,pvc,cronjob -o wide
+        kubectl -n {{ netbox_namespace }} get ingressroute
+      register: netbox_state
+      changed_when: false
+
+    - name: Show
+      ansible.builtin.debug:
+        msg: "{{ netbox_state.stdout_lines + ['', 'NetBox ' ~ netbox_api.stdout ~ '  https://' ~ netbox_host ~ '  user: ' ~ netbox_admin_user ~ '  password: kubernetes/artifacts/netbox-admin-password'] }}"

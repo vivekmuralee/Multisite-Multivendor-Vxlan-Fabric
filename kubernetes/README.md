@@ -42,6 +42,8 @@ exported definitions are in [libvirt/](libvirt/):
 | `libvirt/kubemaster-{1..3}.xml` | 2 vCPU, 8 GiB, 50 GB qcow2 in `/mnt/gns3storage/libvirt-images/` |
 | `libvirt/kubeworker-{1..3}.xml` | 8 vCPU, 32 GiB, 200 GB qcow2 (grown online from 50 GB: `virsh blockresize`, then `growpart /dev/vda 3`, `pvresize /dev/vda3`, `lvextend -r -l +100%FREE /dev/ubuntu-vg/ubuntu-lv`) |
 | `libvirt/netplan-50-cloud-init.yaml.example` | static IP per node (.91-.96) |
+| `libvirt/kubeworker-{4,5}.xml` | 8 vCPU, 16 GiB, 200 GB qcow2 - built from the Ubuntu 24.04 cloud image with cloud-init (below), .97 / .98 |
+| `libvirt/cloud-init/*.example` | cloud-init seed (user + SSH key, static IP by MAC) for those cloud-image workers |
 
 All six disks live in the libvirt dir pool `kube-nvme1` (`/mnt/gns3storage/libvirt-images/`,
 a dedicated NVMe), not the `default` pool on the root disk. They were moved there one VM at
@@ -61,10 +63,37 @@ The exported XMLs carry each VM's UUID and MAC; drop those lines if you define t
 to the existing VMs. kubemaster-1 uses an e1000e NIC (`enp8s0`); the rest use virtio (`enp1s0`).
 The playbook's first play then gives each clone a unique machine-id and SSH host keys.
 
+### Adding a worker (cloud image, no console needed)
+kubeworker-4 and kubeworker-5 were added this way (2026-12-21). Unlike .91-.96 they have a plain
+ext4 root on `/dev/vda1` (no LVM; the `disk` play skips them) and 16 GiB RAM: every k8s VM plus the
+GNS3 lab together allocate more RAM than the host has, so memory is the resource to watch.
+```
+# 1. image (verify against SHA256SUMS) -> 200G qcow2
+curl -LO https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-amd64.img
+qemu-img convert -O qcow2 noble-server-cloudimg-amd64.img kubeworker-N.qcow2 && qemu-img resize kubeworker-N.qcow2 200G
+# 2. seed ISO from libvirt/cloud-init/*.example (fill NODE_NAME, NODE_IP, NODE_MAC, your SSH key)
+xorriso -as mkisofs -o seed.iso -V cidata -J -r user-data meta-data network-config
+# 3. into the kube-nvme1 pool (works without root: libvirt writes the files)
+virsh vol-create-as kube-nvme1 kubeworker-N.qcow2 1M --format raw && virsh vol-upload --pool kube-nvme1 kubeworker-N.qcow2 kubeworker-N.qcow2
+virsh vol-create-as kube-nvme1 kubeworker-N-seed.iso 1M --format raw && virsh vol-upload --pool kube-nvme1 kubeworker-N-seed.iso seed.iso
+# 4. VM (or: virsh define libvirt/kubeworker-N.xml after editing name/UUID/MAC/paths)
+virt-install --name kubeworker-N --memory 16384 --vcpus 8 --cpu host-passthrough --machine q35 --osinfo ubuntu24.04 \
+  --disk vol=kube-nvme1/kubeworker-N.qcow2,format=qcow2,bus=virtio,cache=none,discard=unmap \
+  --disk vol=kube-nvme1/kubeworker-N-seed.iso,device=cdrom,bus=sata,readonly=on \
+  --network network=network,model=virtio,mac=NODE_MAC --graphics vnc,listen=127.0.0.1 --import --noautoconsole
+virsh autostart --disable kubeworker-N          # scripts/cluster-power.sh starts the VMs in order
+# 5. inventory/hosts.yml + WORKERS in scripts/cluster-power.sh, then:
+make run VENDOR=kubernetes ARGS="--tags identity"                                   # all nodes (asserts unique IDs)
+make run VENDOR=kubernetes ARGS="--tags prep --limit kubeworker-N"
+make run VENDOR=kubernetes ARGS="--tags init,join,kubelet,disk --limit kubemaster-1,kubeworker-N"
+```
+cloud-init disables itself after the first boot (`/etc/cloud/cloud-init.disabled`), so the
+netplan file it wrote stays as the node's static config.
+
 ## Run
 ```
 make run VENDOR=kubernetes                      # everything
-make run VENDOR=kubernetes ARGS="--tags prep"   # identity|prep|kubevip|init|join|cni|metallb|kubelet|metrics|disk|cpmetrics|storage|monitoring|snmp|bgp|gnmi|internet|tacacs|netsvc|ztp|ingress|certs|gitlab
+make run VENDOR=kubernetes ARGS="--tags prep"   # identity|prep|kubevip|init|join|cni|metallb|kubelet|metrics|disk|cpmetrics|storage|monitoring|snmp|bgp|gnmi|internet|tacacs|netsvc|ztp|ingress|certs|gitlab|netbox
 ```
 Sub-steps of `monitoring` that can be run alone: `kubedash` (cluster health dashboard only,
 no Helm upgrade) and `mimir-cleanup` (remove a leftover Mimir install).
@@ -243,6 +272,44 @@ name nothing on the internet can reach), so the lab signs its own certificates:
   `--tls-ca-file` pointing at `lab-root-ca.crt`.
 - **Checks:** the play waits for the rollout (first boot runs migrations, ~5-10 min), fetches the
   sign-in page over HTTPS verifying against the lab CA, and expects an SSH banner on .66:22.
+
+## NetBox (IPAM / DCIM)
+`--tags netbox` installs NetBox v4.7.7 from the netbox-community Helm chart (`netbox_chart_version`
+8.5.0) in namespace `netbox` (needs `ingress` and `certs` first).
+
+- **Web:** **https://netbox.apps.lab.internal** (covered by the `*.apps` DNS wildcard and
+  certificate, no new DNS record or IP); http is redirected to https. Login is required
+  (`loginRequired: true` - the chart default allows anonymous read access).
+- **Login:** user **`admin`**, password in `kubernetes/artifacts/netbox-admin-password`.
+- **API token (v2):** NetBox 4.5+ tokens are a 12-character key plus a 40-character secret, sent as
+  `Bearer nbt_<key>.<token>`. Key in `artifacts/netbox-admin-api-key`, token in
+  `artifacts/netbox-admin-api-token`; the play creates it (the image's `super_user.py` does not,
+  because the chart passes no key):
+  `curl --cacert artifacts/lab-root-ca.crt -H "Authorization: Bearer nbt_$(cat artifacts/netbox-admin-api-key).$(cat artifacts/netbox-admin-api-token)" https://netbox.apps.lab.internal/api/status/`.
+  Like GitLab, the password is only set when the user is first created; change it in the UI
+  afterwards and the file no longer matches.
+- **Other generated secrets** (all git-ignored in `artifacts/`, keep them): `netbox-secret-key`
+  (Django SECRET_KEY), `netbox-api-token-pepper` (hashes the v2 API tokens - losing it invalidates
+  every token), `netbox-db-password`, `netbox-valkey-password`.
+- **Backends:** PostgreSQL 17 (`postgres:17-alpine`, StatefulSet `netbox-postgres`) and Valkey 8
+  (`valkey/valkey:8-alpine`, task queue + cache, no persistence) run from the official images in
+  `templates/netbox-backend.yaml.j2`; the chart's Bitnami subcharts are disabled.
+- **Volumes (local-path, all on `netbox_node` = kubeworker-3):** database 10Gi, media 2Gi, dumps
+  5Gi. The database, NetBox web and worker pods are pinned there with a nodeSelector.
+- **Backup:** CronJob `netbox-pg-dump` writes `pg_dump -Fc` to the `netbox-backup` volume at 02:30
+  and keeps 7 days. Run one now / restore:
+  ```
+  kubectl -n netbox create job --from=cronjob/netbox-pg-dump pg-dump-manual
+  kubectl -n netbox exec -i netbox-postgres-0 -- pg_restore -U netbox -d netbox --clean < netbox-YYYYMMDD-HHMM.dump
+  ```
+- **Checks:** the play waits for PostgreSQL and Valkey, then for the NetBox Deployments to be
+  `Available` (up to 25 min; not `helm --wait`: the first start runs every database migration, ~10
+  min here, past the Deployment's 600 s progress deadline, which the chart cannot change). It
+  restarts the worker if its init container gave up, fetches `/login/` over HTTPS verifying against
+  the lab CA, and calls `/api/status/` with the admin token.
+- **Data:** `netbox/sync_inventory.py` (repo root) fills it from the inventories - see [netbox/README.md](../netbox/README.md).
+- **Power off/on:** `scripts/cluster-power.sh` does not scale NetBox down first (only GitLab);
+  PostgreSQL recovers from its WAL after a VM power-off, but the nightly dump is the safety net.
 
 ## Kubelet reservations and serving certs
 Drop-in `/etc/kubernetes/kubelet.conf.d/50-reservations.conf` (enabled via

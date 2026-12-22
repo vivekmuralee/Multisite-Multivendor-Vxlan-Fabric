@@ -1,0 +1,2 @@
+instance-id: NODE_NAME-YYYYMMDD
+local-hostname: NODE_NAME

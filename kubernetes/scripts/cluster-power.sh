@@ -36,7 +36,7 @@ export KUBECONFIG="${KUBECONFIG_OVERRIDE:-$SCRIPT_DIR/../artifacts/kubeconfig}"
 export LIBVIRT_DEFAULT_URI="${LIBVIRT_DEFAULT_URI:-qemu:///system}"
 
 MASTERS=(kubemaster-1 kubemaster-2 kubemaster-3)
-WORKERS=(kubeworker-1 kubeworker-2 kubeworker-3)
+WORKERS=(kubeworker-1 kubeworker-2 kubeworker-3 kubeworker-4 kubeworker-5)
 # namespace/deployment: scaled to 0 before power-off, restored on startup.
 STATEFUL_DEPLOYS=(gitlab/gitlab)
 ANNOTATION="lab.internal/replicas-before-shutdown"

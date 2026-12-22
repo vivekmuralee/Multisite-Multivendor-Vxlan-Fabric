@@ -1,0 +1,20 @@
+#cloud-config
+hostname: NODE_NAME
+fqdn: NODE_NAME
+manage_etc_hosts: false
+users:
+  - name: vivekmuralee
+    groups: [adm, sudo]
+    shell: /bin/bash
+    sudo: "ALL=(ALL) NOPASSWD:ALL"
+    lock_passwd: true
+    ssh_authorized_keys:
+      - YOUR_SSH_PUBLIC_KEY
+ssh_pwauth: false
+disable_root: true
+growpart: { mode: auto, devices: ["/"] }
+resize_rootfs: true
+timezone: America/Los_Angeles
+runcmd:
+  # Static IP is now in /etc/netplan/50-cloud-init.yaml; do not let cloud-init run again.
+  - touch /etc/cloud/cloud-init.disabled

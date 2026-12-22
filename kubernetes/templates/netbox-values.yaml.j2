@@ -1,0 +1,65 @@
+# netbox-community/netbox Helm chart (tag: netbox). No secrets in here: they are in the
+# netbox-config / netbox-superuser / netbox-backend Secrets (templates/netbox-backend.yaml.j2).
+superuser:
+  name: {{ netbox_admin_user }}
+  email: {{ netbox_admin_email }}
+  existingSecret: netbox-superuser
+
+existingSecret: netbox-config
+
+allowedHosts:
+  - {{ netbox_host }}
+allowedHostsIncludesPodIP: true      # kubelet probes use the pod IP
+loginRequired: true                  # chart default is false (anonymous read access)
+timeZone: {{ netbox_time_zone }}
+
+# Backends run outside the chart (official postgres / valkey images).
+postgresql:
+  enabled: false
+valkey:
+  enabled: false
+externalDatabase:
+  host: netbox-postgres
+  port: 5432
+  database: netbox
+  username: netbox
+  existingSecretName: netbox-backend
+  existingSecretKey: postgresql-password
+  options:
+    sslmode: disable                 # in-cluster, no TLS on the lab database
+tasksDatabase:
+  host: netbox-valkey
+  port: 6379
+  database: 0
+  existingSecretName: netbox-backend
+  existingSecretKey: valkey-password
+cachingDatabase:
+  host: netbox-valkey
+  port: 6379
+  database: 1
+  existingSecretName: netbox-backend
+  existingSecretKey: valkey-password
+
+# Media (uploads, images). RWO local-path: web and worker share it, so both stay on one node.
+persistence:
+  enabled: true
+  storageClass: local-path
+  size: {{ netbox_media_size }}
+nodeSelector:
+  kubernetes.io/hostname: {{ netbox_node }}
+
+resources:
+  requests: { cpu: 250m, memory: 768Mi }
+  limits: { memory: 2Gi }
+
+worker:
+  enabled: true
+  nodeSelector:
+    kubernetes.io/hostname: {{ netbox_node }}
+  resources:
+    requests: { cpu: 100m, memory: 384Mi }
+    limits: { memory: 1Gi }
+
+# Published by the IngressRoutes in netbox-backend.yaml.j2 (HTTP -> HTTPS like GitLab).
+ingress:
+  enabled: false
