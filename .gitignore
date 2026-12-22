@@ -4,3 +4,7 @@ arista/build/
 .claude/settings.local.json
 mpls/build/
 cumulus/build/
+
+# Python bytecode
+__pycache__/
+*.pyc
