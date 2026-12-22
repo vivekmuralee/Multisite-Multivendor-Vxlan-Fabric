@@ -249,9 +249,14 @@ dns_records:
   # ubuntu-server VM: study box + single-node Kubespray cluster running Rancher (Traefik on :80/:443).
   - { name: ubuntu-server,  ip: 192.168.122.100 }
   - { name: rancher,        ip: 192.168.122.100, ptr: false }
-  # Cisco IOS WAN PEs: management IPs not recorded in this repo yet - fill in and re-run --tags netsvc.
-  # - { name: pe1,          ip: 192.168.122.x }
-  # - { name: pe2,          ip: 192.168.122.y }
+  # Cisco CSR1000v MPLS backbone (mpls/inventory/hosts.yml), management GigabitEthernet1.
+  - { name: p1,             ip: 192.168.122.20 }
+  - { name: p2,             ip: 192.168.122.21 }
+  - { name: p3,             ip: 192.168.122.16 }
+  - { name: pe1,            ip: 192.168.122.18 }
+  - { name: pe2,            ip: 192.168.122.19 }
+  - { name: pe3,            ip: 192.168.122.22 }
+  - { name: pe4,            ip: 192.168.122.23 }
 
 # ZTP server for new Cumulus switches (tag: ztp). nginx serves one day-0 script over plain HTTP at
 # http://<ztp_lb_ip>/cumulus-ztp.sh to the management network only. The script picks the switch by its

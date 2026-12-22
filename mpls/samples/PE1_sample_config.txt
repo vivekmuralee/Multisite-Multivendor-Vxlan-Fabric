@@ -1,0 +1,287 @@
+===============================================================================
+Hand-apply configuration guide - PE1 (MPLS backbone, Cisco CSR1000v IOS-XE 16.3)
+===============================================================================
+Step-by-step configuration for PE1, one layer at a time: paste a step, check
+it, then go on. Lines starting with "!" are IOS comments, so a step can be
+pasted as-is (from "configure terminal" to "end"). The same config is pushed by
+Ansible from mpls/ (rendered copy: mpls/build/PE1/):
+  site.yml --tags core    -> step 1   (roles/mpls_core/templates/core.j2)
+  site.yml --tags pe      -> step 2   (roles/mpls_pe/templates/pe.j2)
+  site.yml --tags mgmt    -> step 3   (roles/mpls_mgmt/templates/mgmt.j2)
+  tacacs.yml              -> step 4   (NOT yet applied to any router)
+
+Role           : PE (provider edge)
+Management     : 192.168.122.18 on GigabitEthernet1, vrf MGMT (not touched here)
+Router ID / Lo0: 172.16.255.11
+Core MTU       : 2016 (edge 2000 + MPLS label stack; CSR NICs pass ~2032 bytes)
+Core links     :
+  GigabitEthernet4  172.16.0.1     -> P1 GigabitEthernet2
+  GigabitEthernet5  172.16.0.5     -> P3 GigabitEthernet2
+  GigabitEthernet2  192.168.100.2  -> cl-bl-lf-1 swp3 (vrf TENANT)
+  GigabitEthernet2.200 192.168.110.2  -> cl-bl-lf-1 swp3.200 (vrf DCI)
+  GigabitEthernet3  192.168.101.2  -> cl-bl-lf-2 swp3 (vrf TENANT)
+  GigabitEthernet3.200 192.168.111.2  -> cl-bl-lf-2 swp3.200 (vrf DCI)
+
+Login: local user "admin" (privilege 15), password = vault_ansible_password
+(from mpls/: ansible-vault view group_vars/all/vault.yml). No enable secret.
+  ssh -o KexAlgorithms=+diffie-hellman-group14-sha1 -o HostKeyAlgorithms=+ssh-rsa admin@192.168.122.18
+
+
+-------------------------------------------------------------------------------
+Step 0 - Before you start
+-------------------------------------------------------------------------------
+show privilege                          ! must say 15
+show running-config | include ^hostname ! hostname PE1
+show ip interface brief                 ! Gi1 up with 192.168.122.18
+
+
+-------------------------------------------------------------------------------
+Step 1 - Core - loopback, core links, OSPF area 0, LDP
+-------------------------------------------------------------------------------
+configure terminal
+interface Loopback0
+ description ROUTER_ID
+ ip address 172.16.255.11 255.255.255.255
+ ip ospf 1 area 0
+!
+interface GigabitEthernet4
+ description CORE:P1:GigabitEthernet2
+ mtu 2016
+ ip address 172.16.0.1 255.255.255.252
+ ip ospf network point-to-point
+ ip ospf 1 area 0
+ mpls ip
+ no shutdown
+!
+interface GigabitEthernet5
+ description CORE:P3:GigabitEthernet2
+ mtu 2016
+ ip address 172.16.0.5 255.255.255.252
+ ip ospf network point-to-point
+ ip ospf 1 area 0
+ mpls ip
+ no shutdown
+!
+router ospf 1
+ router-id 172.16.255.11
+ passive-interface Loopback0
+!
+mpls label protocol ldp
+mpls ldp router-id Loopback0 force
+end
+
+! Verify
+show ip ospf neighbor                   ! 2 neighbors, all FULL
+show mpls ldp neighbor                  ! 2 LDP peers (one per core link)
+show mpls forwarding-table              ! labels for every 172.16.255.x/32 loopback
+show ip route ospf | include 172.16.255 ! all 7 router loopbacks
+ping 172.16.255.1 source Loopback0      ! P1 loopback (any router's works)
+
+
+-------------------------------------------------------------------------------
+Step 2 - PE services - VRFs TENANT/DCI, border-leaf handoffs, MP-BGP vpnv4
+-------------------------------------------------------------------------------
+! TENANT (RT 65500:100) = Phase 2 tenant routing, untagged on each border-leaf port.
+! DCI (RT 65500:200) = Phase 3 multisite VXLAN underlay, dot1q 200 on the same port.
+! The border leafs' side is in cumulus/samples/ or arista/ (step 6/7 there).
+configure terminal
+vrf definition TENANT
+ rd 172.16.255.11:100
+ !
+ address-family ipv4
+  route-target export 65500:100
+  route-target import 65500:100
+ exit-address-family
+!
+vrf definition DCI
+ rd 172.16.255.11:200
+ !
+ address-family ipv4
+  route-target export 65500:200
+  route-target import 65500:200
+ exit-address-family
+!
+interface GigabitEthernet2
+ description CE:cl-bl-lf-1:swp3 TENANT
+ mtu 2000
+ vrf forwarding TENANT
+ ip address 192.168.100.2 255.255.255.252
+ bfd interval 300 min_rx 300 multiplier 3
+ no shutdown
+!
+interface GigabitEthernet2.200
+ description CE:cl-bl-lf-1:swp3.200 DCI
+ encapsulation dot1Q 200
+ vrf forwarding DCI
+ ip address 192.168.110.2 255.255.255.252
+!
+interface GigabitEthernet3
+ description CE:cl-bl-lf-2:swp3 TENANT
+ mtu 2000
+ vrf forwarding TENANT
+ ip address 192.168.101.2 255.255.255.252
+ bfd interval 300 min_rx 300 multiplier 3
+ no shutdown
+!
+interface GigabitEthernet3.200
+ description CE:cl-bl-lf-2:swp3.200 DCI
+ encapsulation dot1Q 200
+ vrf forwarding DCI
+ ip address 192.168.111.2 255.255.255.252
+!
+router bgp 65500
+ bgp router-id 172.16.255.11
+ bgp log-neighbor-changes
+ no bgp default ipv4-unicast
+ neighbor IBGP-PE peer-group
+ neighbor IBGP-PE remote-as 65500
+ neighbor IBGP-PE update-source Loopback0
+ neighbor 172.16.255.12 peer-group IBGP-PE
+ neighbor 172.16.255.12 description PE2
+ neighbor 172.16.255.13 peer-group IBGP-PE
+ neighbor 172.16.255.13 description PE3
+ neighbor 172.16.255.14 peer-group IBGP-PE
+ neighbor 172.16.255.14 description PE4
+ !
+ address-family vpnv4
+  neighbor IBGP-PE send-community extended
+  neighbor 172.16.255.12 activate
+  neighbor 172.16.255.13 activate
+  neighbor 172.16.255.14 activate
+ exit-address-family
+ !
+ address-family ipv4 vrf TENANT
+  neighbor 192.168.100.1 remote-as 65015
+  neighbor 192.168.100.1 description cl-bl-lf-1
+  neighbor 192.168.100.1 fall-over bfd
+  neighbor 192.168.100.1 activate
+  neighbor 192.168.100.1 default-originate
+  neighbor 192.168.101.1 remote-as 65016
+  neighbor 192.168.101.1 description cl-bl-lf-2
+  neighbor 192.168.101.1 fall-over bfd
+  neighbor 192.168.101.1 activate
+  neighbor 192.168.101.1 default-originate
+ exit-address-family
+ !
+ address-family ipv4 vrf DCI
+  neighbor 192.168.110.1 remote-as 65015
+  neighbor 192.168.110.1 description cl-bl-lf-1
+  neighbor 192.168.110.1 activate
+  neighbor 192.168.111.1 remote-as 65016
+  neighbor 192.168.111.1 description cl-bl-lf-2
+  neighbor 192.168.111.1 activate
+ exit-address-family
+end
+
+! Verify
+show bgp vpnv4 unicast all summary      ! 3 iBGP PEs + 2 TENANT + 2 DCI sessions, all with a prefix count
+show bgp vpnv4 unicast vrf TENANT       ! 10.10.0.0/16 (Arista) and 10.20.0.0/16 (Cumulus)
+show bgp vpnv4 unicast vrf DCI          ! 10.0.0.x/32 and 10.255.x.x/32 loopbacks/VTEPs
+show bfd neighbors                      ! TENANT border-leaf sessions Up
+show ip route vrf DCI
+
+
+-------------------------------------------------------------------------------
+Step 3 - NTP, DNS and config archive (management, vrf MGMT)
+-------------------------------------------------------------------------------
+! Remove the factory leftovers first. List them:
+show running-config | include ^ntp server|^ip name-server|^ip domain name
+! and remove every line that is NOT in the block below, e.g.:
+!   no ntp server pool.ntp.org
+!   no ntp server time-pnp.cisco.com
+!   no ntp server vrf MGMT 8.8.8.8          (Google DNS - never an NTP server)
+!   no ip name-server vrf MGMT 8.8.8.8
+!   no ip domain name attlocal.net
+!   no ip domain name vrf MGMT attlocal.net
+configure terminal
+! Management services, rendered by Ansible (mpls_mgmt). All through vrf MGMT (GigabitEthernet1).
+! DNS: CoreDNS on the Kubernetes cluster, authoritative for lab.internal.
+ip domain name lab.internal
+ip domain name vrf MGMT lab.internal
+ip name-server vrf MGMT 192.168.122.64
+! NTP: chrony on the Kubernetes cluster.
+ntp server vrf MGMT 192.168.122.65 prefer
+! Config archive - needed by "configure terminal revert timer" (tacacs.yml rollback).
+archive
+ path bootflash:archive
+ maximum 5
+end
+
+! Verify (NTP needs 1-2 minutes)
+show ntp associations                   ! *~192.168.122.65 = selected peer
+show ntp status | include Clock is      ! synchronized, reference is 192.168.122.65
+ping vrf MGMT pe4.lab.internal          ! resolves to 192.168.122.23 (first "." = ARP)
+! .63 / .65 do not answer ping (MetalLB service IPs) - that is normal.
+
+
+-------------------------------------------------------------------------------
+Step 4 - TACACS+ (NOT yet applied - do it last, under a revert timer)
+-------------------------------------------------------------------------------
+! Why this order: IOS falls back to "local" only when the server is UNREACHABLE,
+! not when it rejects. And with "aaa new-model" but no "aaa authorization exec",
+! IOS ignores the local "privilege 15" - logins land on level 1, and with no
+! enable secret there is no way up (P1, 2026-12-22). Every line below leaves the
+! router usable. Server users: netadmin/vivek 15, netops 1, admin 15 (same
+! password as the routers' local admin, so Ansible keeps working).
+! Replace <TACACS_KEY> (kubernetes/artifacts/tacacs-key, exactly) and
+! <ENABLE_SECRET> (your choice). Keep this session open.
+configure terminal revert timer 10
+service password-encryption
+enable secret 0 <ENABLE_SECRET>
+line con 0
+ privilege level 15
+ exit
+aaa new-model
+aaa authentication login default local
+aaa authentication login CONSOLE local
+aaa authorization exec default local
+line con 0
+ login authentication CONSOLE
+ exit
+tacacs server TACPLUS
+ address ipv4 192.168.122.63
+ key 0 <TACACS_KEY>
+ timeout 5
+ exit
+aaa group server tacacs+ TACACS
+ server name TACPLUS
+ ip vrf forwarding MGMT
+ ip tacacs source-interface GigabitEthernet1
+ exit
+aaa authorization exec default group TACACS local
+aaa authentication login default group TACACS local
+aaa accounting exec default start-stop group TACACS
+aaa accounting commands 1 default start-stop group TACACS
+aaa accounting commands 15 default start-stop group TACACS
+aaa session-id common
+end
+
+! Test while the timer runs
+show archive config rollback timer      ! running
+show tacacs                             ! TACPLUS packets sent and received
+test aaa group TACACS netops <netops-password> legacy   ! successfully authenticated
+! From a SECOND terminal:
+!   ssh admin@192.168.122.18      show privilege -> 15
+!   ssh netadmin@192.168.122.18   show privilege -> 15
+!   ssh netops@192.168.122.18     show privilege -> 1
+! All good - keep it:
+configure confirm
+! Anything wrong - do nothing: the router restores the old config in 10 minutes.
+! Full guide and rollback: samples/mpls_mgmt_sample_config.txt (Part 2).
+
+
+-------------------------------------------------------------------------------
+Step 5 - Save
+-------------------------------------------------------------------------------
+write memory
+show running-config                     ! full config
+show archive                            ! saved archive copies
+
+-------------------------------------------------------------------------------
+Notes
+-------------------------------------------------------------------------------
+- ios_config only adds lines: config the templates no longer render (an old IP
+  on a reused port, say) has to be removed by hand.
+- Core MTU 2016 / edge MTU 2000 are measured, not nominal (mpls/README.md, MTU).
+- After a reboot, OSPF and LDP come back first, then BGP; the clock shows
+  "unsynchronized" for a minute or two until NTP selects 192.168.122.65.

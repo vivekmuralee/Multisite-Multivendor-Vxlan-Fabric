@@ -2,7 +2,10 @@
 # TACACS+ AAA on IOS-XE, applied under "configure terminal revert timer": the change is only
 # kept ("configure confirm") after fresh SSH logins as admin (Ansible) and the test users work.
 # If anything fails first, IOS restores the previous config by itself after tacacs_revert_minutes.
-# The console keeps local-only login (method list CONSOLE) as the way back in.
+# The console keeps local-only login at privilege 15 (method list CONSOLE) as the way back in.
+# Optional vault_enable_secret (group_vars/all/vault.yml) adds an enable secret as well.
+# STATUS: not yet completed on any router - first run (P1, 2026-12-22) stopped after
+# "aaa new-model" and left P1 at privilege 1. Do P1 by hand first (samples/mpls_mgmt_sample_config.txt).
 
 - name: Pre-check - the server's "admin" entry has the same password as vault_ansible_password
   # IOS falls back to "local" only when the server is unreachable, not when it rejects, so
@@ -46,40 +49,60 @@
 - name: Apply TACACS+ under a revert timer
   when: not mpls_tacacs_done | bool or tacacs_force | default(false) | bool
   block:
-    - name: Enter config mode with a {{ tacacs_revert_minutes }}-minute revert timer
-      ansible.netcommon.cli_command:
-        command: "configure terminal revert timer {{ tacacs_revert_minutes }}"
-
-    - name: Stage TACACS+ server, group and method lists
-      ansible.netcommon.cli_command:
-        command: "{{ item }}"
-      loop:
-        - service password-encryption
-        - aaa new-model
-        - "tacacs server {{ tacacs_server_name }}"
-        - " address ipv4 {{ tacacs_server }}"
-        - " key 0 {{ tacacs_key }}"
-        - " timeout {{ tacacs_timeout }}"
-        - " exit"
-        - "aaa group server tacacs+ {{ tacacs_group }}"
-        - " server name {{ tacacs_server_name }}"
-        - " ip vrf forwarding {{ mgmt_vrf }}"
-        - " ip tacacs source-interface {{ mgmt_intf }}"
-        - " exit"
-        - "aaa authentication login default group {{ tacacs_group }} local"
-        - aaa authentication login CONSOLE local
-        - "aaa authorization exec default group {{ tacacs_group }} local"
-        - "aaa accounting exec default start-stop group {{ tacacs_group }}"
-        - "aaa accounting commands 1 default start-stop group {{ tacacs_group }}"
-        - "aaa accounting commands 15 default start-stop group {{ tacacs_group }}"
-        - aaa session-id common
-        - line con 0
-        - " login authentication CONSOLE"
-        - " exit"
-        - end
+    - name: Stage TACACS+ server, group and method lists under a {{ tacacs_revert_minutes }}-minute revert timer
+      # One SSH session (files/ios_session.py); commands go in on stdin, so the key is never on a
+      # command line, and the transcript has it masked.
+      ansible.builtin.command:
+        cmd: "{{ ansible_playbook_python }} {{ role_path }}/files/ios_session.py {{ ansible_host }} {{ ansible_user }}"
+        stdin: "{{ mpls_tacacs_lines | join('\n') }}"
+      environment:
+        IOS_PASSWORD: "{{ vault_ansible_password }}"
+        REDACT: "{{ tacacs_key }}"
+      vars:
+        # Ordered so the router is usable after ANY line, should the session stop part-way:
+        # console gets privilege 15 first; right after "aaa new-model" come local-only login and
+        # exec authorization (without exec authorization IOS ignores "privilege 15" on local
+        # users - that is how P1 ended up stuck at level 1); the switch to TACACS comes last.
+        mpls_tacacs_lines: >-
+          {{ ['configure terminal revert timer ' ~ tacacs_revert_minutes,
+              'service password-encryption']
+             + (['enable secret 0 ' ~ vault_enable_secret] if vault_enable_secret is defined else [])
+             + ['line con 0', 'privilege level 15', 'exit',
+                'aaa new-model',
+                'aaa authentication login default local',
+                'aaa authentication login CONSOLE local',
+                'aaa authorization exec default local',
+                'line con 0', 'login authentication CONSOLE', 'exit',
+                'tacacs server ' ~ tacacs_server_name,
+                'address ipv4 ' ~ tacacs_server,
+                'key 0 ' ~ tacacs_key,
+                'timeout ' ~ tacacs_timeout,
+                'exit',
+                'aaa group server tacacs+ ' ~ tacacs_group,
+                'server name ' ~ tacacs_server_name,
+                'ip vrf forwarding ' ~ mgmt_vrf,
+                'ip tacacs source-interface ' ~ mgmt_intf,
+                'exit',
+                'aaa authorization exec default group ' ~ tacacs_group ~ ' local',
+                'aaa authentication login default group ' ~ tacacs_group ~ ' local',
+                'aaa accounting exec default start-stop group ' ~ tacacs_group,
+                'aaa accounting commands 1 default start-stop group ' ~ tacacs_group,
+                'aaa accounting commands 15 default start-stop group ' ~ tacacs_group,
+                'aaa session-id common',
+                'end'] }}
+      delegate_to: localhost
       register: mpls_tacacs_stage
-      failed_when: mpls_tacacs_stage.stdout is search('% (Invalid|Incomplete|Ambiguous)')
-      no_log: true       # the key line
+      failed_when: false  # judged below, after the (masked) transcript is shown
+      no_log: true        # module args carry the key on stdin
+
+    - name: Staging transcript (key masked)
+      ansible.builtin.debug:
+        msg: "{{ mpls_tacacs_stage.stdout_lines + (mpls_tacacs_stage.stderr_lines | default([]) | map('replace', tacacs_key, '<redacted>') | list) }}"
+
+    - name: Stop if IOS rejected a line
+      ansible.builtin.assert:
+        that: mpls_tacacs_stage.rc == 0
+        fail_msg: IOS reported an error while staging - see the transcript above
 
     - name: Fresh SSH login as admin lands on privilege 15 (Ansible keeps working)
       ansible.builtin.command: >-
@@ -106,7 +129,7 @@
       delegate_to: localhost
       register: mpls_tacacs_users
       changed_when: false
-      failed_when: ("level is " ~ item.priv) not in mpls_tacacs_users.stdout
+      failed_when: mpls_tacacs_users.stdout is not search('level is ' ~ item.priv ~ '(\\D|$)')
 
     - name: Confirm (cancels the revert timer) and save
       ansible.netcommon.cli_command:

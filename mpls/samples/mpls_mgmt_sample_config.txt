@@ -1,0 +1,176 @@
+===============================================================================
+Hand-apply configuration guide - NTP, DNS and TACACS+ (MPLS backbone routers)
+===============================================================================
+Cisco CSR1000v, IOS-XE 16.3.2. Same commands on all seven routers (P1-P3,
+PE1-PE4) except the management IP in the tests. Management is
+GigabitEthernet1 in vrf MGMT; every service is reached through that VRF:
+
+  DNS     192.168.122.64  CoreDNS, authoritative for lab.internal (router names
+                          p1 .. pe4 included), recursive for everything else
+  NTP     192.168.122.65  chrony
+  TACACS+ 192.168.122.63  tac_plus-ng, shared key in kubernetes/artifacts/tacacs-key
+
+  P1 .20   P2 .21   P3 .16   PE1 .18   PE2 .19   PE3 .22   PE4 .23
+
+Login until TACACS+ is on: local user "admin", privilege 15, same password as
+Ansible's (vault_ansible_password in group_vars/all/vault.yml - read it with
+"ansible-vault view group_vars/all/vault.yml" from mpls/). There is NO enable
+secret, so a session that lands on level 1 cannot "enable".
+
+Ansible equivalents:  NTP + DNS  ansible-playbook site.yml --tags mgmt
+                      TACACS+    ansible-playbook tacacs.yml --limit <router>
+                                 (not completed on any router yet - see Part 2)
+
+===============================================================================
+Part 1 - NTP and DNS   (APPLIED and verified on all seven routers)
+===============================================================================
+-------------------------------------------------------------------------------
+Step 1 - Remove the factory leftovers
+-------------------------------------------------------------------------------
+! Show what is there now:
+show running-config | include ^ntp server|^ip name-server|^ip domain name
+
+! Remove each line it lists that is not in step 2, e.g.:
+configure terminal
+ no ntp server pool.ntp.org
+ no ntp server time-pnp.cisco.com
+ no ntp server vrf MGMT 8.8.8.8
+ no ntp server vrf MGMT pool.ntp.org
+ no ntp server vrf MGMT time-pnp.cisco.com
+ no ip name-server vrf MGMT 8.8.8.8
+ no ip domain name attlocal.net
+ no ip domain name vrf MGMT attlocal.net
+end
+! (8.8.8.8 is Google DNS - it never answered as an NTP server.)
+
+-------------------------------------------------------------------------------
+Step 2 - NTP, DNS and the config archive
+-------------------------------------------------------------------------------
+configure terminal
+ ip domain name lab.internal
+ ip domain name vrf MGMT lab.internal
+ ip name-server vrf MGMT 192.168.122.64
+ ntp server vrf MGMT 192.168.122.65 prefer
+ ! Archive: needed by "configure terminal revert timer" (TACACS+, Part 2).
+ archive
+  path bootflash:archive
+  maximum 5
+end
+write memory
+
+-------------------------------------------------------------------------------
+Verify (NTP needs 1-2 minutes to sync)
+-------------------------------------------------------------------------------
+show ntp associations                  ! *~192.168.122.65 ... = selected peer
+show ntp status | include Clock is     ! Clock is synchronized, stratum 5, reference is 192.168.122.65
+ping vrf MGMT pe4.lab.internal         ! resolves to 192.168.122.23
+ping vrf MGMT arista-lf-1.lab.internal ! 192.168.122.28
+! The first ping of a series often shows "." (ARP) - that is normal.
+! 192.168.122.63 / .65 do NOT answer ping (MetalLB service IPs) - test with the
+! services themselves, not ping.
+
+===============================================================================
+Part 2 - TACACS+   (NOT yet on any router)
+===============================================================================
+Server users (same as the Arista and Cumulus fabrics):
+  netadmin, vivek  priv-lvl 15     netops  priv-lvl 1
+  admin            priv-lvl 15, same password as the routers' local admin, so
+                   Ansible keeps working while the server is up
+
+IOS falls back to "local" only when the server is UNREACHABLE, not when it
+rejects a user. And with "aaa new-model", IOS ignores a local user's
+"privilege 15" unless "aaa authorization exec" is configured - a login then
+lands on level 1, and with no enable secret there is no way up. That is what
+happened to P1 on 2026-12-22, when only "aaa new-model" went in. The order below
+keeps the router usable after every line.
+
+-------------------------------------------------------------------------------
+Before you start
+-------------------------------------------------------------------------------
+show privilege                         ! must be 15
+show running-config | include ^archive ! archive present (Part 1, step 2)
+show running-config | include ^aaa     ! nothing yet
+
+! If "show privilege" says 1 (aaa new-model without exec authorization) and
+! nothing was saved since: stop and start the router in GNS3. It boots from
+! startup-config, which has no AAA. Traffic takes the other core paths meanwhile.
+
+-------------------------------------------------------------------------------
+Step 1 - Apply under a 10-minute revert timer
+-------------------------------------------------------------------------------
+! Replace <TACACS_KEY> with the contents of kubernetes/artifacts/tacacs-key
+! (exactly), and <ENABLE_SECRET> with a password of your choice (recommended:
+! a way up if a login ever lands on level 1). Keep this session open.
+configure terminal revert timer 10
+service password-encryption
+enable secret 0 <ENABLE_SECRET>
+!
+! 1a - console: always local, straight to level 15 (the way back in)
+line con 0
+ privilege level 15
+ exit
+!
+! 1b - AAA on, local-only first, WITH exec authorization (keeps privilege 15)
+aaa new-model
+aaa authentication login default local
+aaa authentication login CONSOLE local
+aaa authorization exec default local
+line con 0
+ login authentication CONSOLE
+ exit
+!
+! 1c - server and server group, reached through vrf MGMT
+tacacs server TACPLUS
+ address ipv4 192.168.122.63
+ key 0 <TACACS_KEY>
+ timeout 5
+ exit
+aaa group server tacacs+ TACACS
+ server name TACPLUS
+ ip vrf forwarding MGMT
+ ip tacacs source-interface GigabitEthernet1
+ exit
+!
+! 1d - switch to TACACS+ first, local second; then accounting
+aaa authorization exec default group TACACS local
+aaa authentication login default group TACACS local
+aaa accounting exec default start-stop group TACACS
+aaa accounting commands 1 default start-stop group TACACS
+aaa accounting commands 15 default start-stop group TACACS
+aaa session-id common
+end
+
+-------------------------------------------------------------------------------
+Step 2 - Test while the timer runs
+-------------------------------------------------------------------------------
+show archive config rollback timer     ! timer running
+show tacacs                            ! TACPLUS: packets sent / received, no errors
+test aaa group TACACS netops <netops-password> legacy
+!   "User was successfully authenticated."
+
+! From a SECOND terminal (192.168.122.20 = P1; use the router's IP):
+!   ssh admin@192.168.122.20      show privilege -> 15   (Ansible's login)
+!   ssh netadmin@192.168.122.20   show privilege -> 15   (kubernetes/artifacts/tacacs-netadmin-password)
+!   ssh netops@192.168.122.20     show privilege -> 1    (kubernetes/artifacts/tacacs-netops-password)
+! Server side - the router's IP must show up:
+!   kubectl -n aaa logs deploy/tacacs --all-containers | grep 192.168.122.20
+
+! All good - keep it:
+configure confirm
+write memory
+! Anything wrong - do nothing (or "configure revert now"); within 10 minutes the
+! router restores the config from before step 1.
+
+-------------------------------------------------------------------------------
+Rollback (after it was confirmed)
+-------------------------------------------------------------------------------
+configure terminal
+ aaa authentication login default local
+ aaa authorization exec default local
+ no aaa accounting commands 15 default start-stop group TACACS
+ no aaa accounting commands 1 default start-stop group TACACS
+ no aaa accounting exec default start-stop group TACACS
+end
+write memory
+! Leave "aaa new-model" and the exec authorization line in place: removing exec
+! authorization while AAA is on drops local logins to level 1.

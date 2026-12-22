@@ -70,6 +70,48 @@ IOS-XE 16.3 only offers SHA-1 key exchange and drops the session after a few
 failed auth attempts, so `ansible.cfg` stops paramiko from trying agent keys
 first (`look_for_keys = False`).
 
+### Logging in
+
+Until TACACS+ is on, every router has one local account: **`admin`**, privilege 15,
+with the Ansible password (`vault_ansible_password`). Show it from `mpls/` with
+`ansible-vault view group_vars/all/vault.yml`. Management IPs (Gi1, vrf MGMT): P1 .20,
+P2 .21, P3 .16, PE1 .18, PE2 .19, PE3 .22, PE4 .23 (192.168.122.x); names
+`p1.lab.internal` … `pe4.lab.internal` resolve on the lab DNS. From OpenSSH:
+
+```
+ssh -o KexAlgorithms=+diffie-hellman-group14-sha1 -o HostKeyAlgorithms=+ssh-rsa admin@192.168.122.20
+```
+
+There is no enable secret: a session that lands on privilege 1 cannot `enable`.
+
+## Management services (NTP, DNS, TACACS+)
+
+Same servers as the Arista and Cumulus fabrics (Kubernetes cluster, `kubernetes/`),
+all reached through vrf MGMT. Hand-apply guide: `samples/mpls_mgmt_sample_config.txt`.
+
+Per-router hand-apply guides with everything above (core, PE services, NTP/DNS, TACACS+):
+`samples/<router>_sample_config.txt` (P1-P3, PE1-PE4), built from `render.yml`'s output in
+`build/<router>/` (`10-core.cfg`, `20-pe.cfg`, `30-mgmt.cfg`), so they match what Ansible pushes.
+
+| Service | Server | How | State |
+|---|---|---|---|
+| NTP | 192.168.122.65 (chrony) | `site.yml --tags mgmt` (role `mpls_mgmt`) | on all 7, synced |
+| DNS | 192.168.122.64 (CoreDNS, `lab.internal`) | `site.yml --tags mgmt` | on all 7 |
+| TACACS+ | 192.168.122.63 (tac_plus-ng) | `tacacs.yml`, one router at a time | **not on any router yet** |
+
+`mpls_mgmt` also removes the factory NTP/DNS leftovers (`pool.ntp.org`,
+`time-pnp.cisco.com`, `8.8.8.8`, `attlocal.net`) and adds the config `archive` that
+`configure terminal revert timer` needs.
+
+`tacacs.yml` stages the change in one SSH session under a 10-minute revert timer, then
+logs in fresh as `admin` (must land on 15), `netadmin` (15) and `netops` (1) before
+`configure confirm`. It checks first that the server's `admin` entry has the routers'
+admin password: IOS falls back to `local` only when the server is unreachable, not
+when it rejects. Its first run (P1) stopped right after `aaa new-model` and left P1
+at privilege 1: with AAA on and no `aaa authorization exec`, IOS ignores the local
+`privilege 15`. The line order is now safe after every line (see the sample); do P1 by
+hand from the sample before running the playbook again.
+
 ## Verify
 
 ```

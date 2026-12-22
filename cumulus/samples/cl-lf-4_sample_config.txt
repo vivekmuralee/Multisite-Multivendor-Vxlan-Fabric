@@ -391,6 +391,10 @@ nv config diff                                    # must print nothing
 # NVUE refuses TACACS without tacplus-client. All four packages must say
 # "install ok installed"; "unpacked" = half-installed (postinst never ran, so
 # PAM/NSS are not wired up) - finish it with "sudo dpkg --configure -a".
+# If TACACS was ALREADY configured, that resets /etc/tacplus_servers and
+# /etc/tacplus_nss.conf to the stock files (logins fail). Make NVUE rewrite them:
+#   nv set system aaa tacacs timeout 6 && nv config apply -y
+#   nv set system aaa tacacs timeout 5 && nv config apply -y
 dpkg-query -W -f='${Package} ${Status}\n' tacplus-client libpam-tacplus libnss-tacplus audisp-tacplus
 #   sudo ip vrf exec mgmt apt-get install -y tacplus-client    # if missing
 sudo ip vrf exec mgmt timeout 3 bash -c '</dev/tcp/192.168.122.63/49' && echo reachable
