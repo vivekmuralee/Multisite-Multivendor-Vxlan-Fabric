@@ -1,0 +1,227 @@
+# NetBox backend (tag: netbox): secrets, PostgreSQL, Valkey, nightly pg_dump and the Traefik routes.
+# The NetBox web/worker pods come from the netbox-community Helm chart (templates/netbox-values.yaml.j2).
+# PostgreSQL and Valkey run from the official images instead of the chart's Bitnami subcharts.
+# All values below come from git-ignored files in kubernetes/artifacts/ (see site.yml).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ netbox_namespace }}
+---
+# Django SECRET_KEY, API token pepper(s), email password (unused - no SMTP in the lab).
+apiVersion: v1
+kind: Secret
+metadata:
+  name: netbox-config
+  namespace: {{ netbox_namespace }}
+type: Opaque
+stringData:
+  secret_key: "{{ netbox_secret_key }}"
+  api_token_peppers: '{{ {"1": netbox_api_token_pepper} | to_json }}'
+  email_password: ""
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: netbox-superuser
+  namespace: {{ netbox_namespace }}
+type: kubernetes.io/basic-auth
+stringData:
+  username: "{{ netbox_admin_user }}"
+  password: "{{ netbox_admin_password }}"
+  email: "{{ netbox_admin_email }}"
+  api_token: "{{ netbox_admin_api_token }}"
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: netbox-backend
+  namespace: {{ netbox_namespace }}
+type: Opaque
+stringData:
+  postgresql-password: "{{ netbox_db_password }}"
+  valkey-password: "{{ netbox_valkey_password }}"
+---
+# ---------------------------------------------------------------- PostgreSQL
+apiVersion: v1
+kind: Service
+metadata:
+  name: netbox-postgres
+  namespace: {{ netbox_namespace }}
+spec:
+  selector: { app: netbox-postgres }
+  ports:
+    - { name: postgres, port: 5432, targetPort: postgres }
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: netbox-postgres
+  namespace: {{ netbox_namespace }}
+spec:
+  serviceName: netbox-postgres
+  replicas: 1
+  selector:
+    matchLabels: { app: netbox-postgres }
+  template:
+    metadata:
+      labels: { app: netbox-postgres }
+    spec:
+      # local-path volumes live on one node's disk: keep the database where its volume is.
+      nodeSelector: { kubernetes.io/hostname: {{ netbox_node }} }
+      terminationGracePeriodSeconds: 60
+      containers:
+        - name: postgres
+          image: {{ netbox_postgres_image }}
+          ports:
+            - { name: postgres, containerPort: 5432 }
+          env:
+            - { name: POSTGRES_DB, value: netbox }
+            - { name: POSTGRES_USER, value: netbox }
+            - name: POSTGRES_PASSWORD
+              valueFrom: { secretKeyRef: { name: netbox-backend, key: postgresql-password } }
+            - { name: PGDATA, value: /var/lib/postgresql/data/pgdata }
+          readinessProbe:
+            exec: { command: [pg_isready, -U, netbox, -d, netbox] }
+            periodSeconds: 10
+          livenessProbe:
+            exec: { command: [pg_isready, -U, netbox, -d, netbox] }
+            initialDelaySeconds: 30
+            periodSeconds: 20
+          resources:
+            requests: { cpu: 250m, memory: 512Mi }
+            limits: { memory: 2Gi }
+          volumeMounts:
+            - { name: data, mountPath: /var/lib/postgresql/data }
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        storageClassName: local-path
+        resources:
+          requests: { storage: {{ netbox_db_size }} }
+---
+# ---------------------------------------------------------------- Valkey (task queue + cache, no persistence)
+apiVersion: v1
+kind: Service
+metadata:
+  name: netbox-valkey
+  namespace: {{ netbox_namespace }}
+spec:
+  selector: { app: netbox-valkey }
+  ports:
+    - { name: valkey, port: 6379, targetPort: valkey }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: netbox-valkey
+  namespace: {{ netbox_namespace }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: netbox-valkey }
+  template:
+    metadata:
+      labels: { app: netbox-valkey }
+    spec:
+      containers:
+        - name: valkey
+          image: {{ netbox_valkey_image }}
+          command: [sh, -c, 'exec valkey-server --requirepass "$VALKEY_PASSWORD" --save "" --appendonly no']
+          env:
+            - name: VALKEY_PASSWORD
+              valueFrom: { secretKeyRef: { name: netbox-backend, key: valkey-password } }
+          ports:
+            - { name: valkey, containerPort: 6379 }
+          readinessProbe:
+            tcpSocket: { port: valkey }
+            periodSeconds: 10
+          resources:
+            requests: { cpu: 50m, memory: 64Mi }
+            limits: { memory: 512Mi }
+---
+# ---------------------------------------------------------------- nightly database dump
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: netbox-backup
+  namespace: {{ netbox_namespace }}
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: local-path
+  resources:
+    requests: { storage: {{ netbox_backup_size }} }
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: netbox-pg-dump
+  namespace: {{ netbox_namespace }}
+spec:
+  schedule: "{{ netbox_backup_schedule }}"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      template:
+        spec:
+          restartPolicy: OnFailure
+          nodeSelector: { kubernetes.io/hostname: {{ netbox_node }} }
+          containers:
+            - name: pg-dump
+              image: {{ netbox_postgres_image }}
+              env:
+                - name: PGPASSWORD
+                  valueFrom: { secretKeyRef: { name: netbox-backend, key: postgresql-password } }
+              command:
+                - sh
+                - -c
+                - |
+                  set -e
+                  f=/backup/netbox-$(date +%Y%m%d-%H%M).dump
+                  pg_dump -h netbox-postgres -U netbox -d netbox -Fc -f "$f"
+                  ls -l "$f"
+                  find /backup -name 'netbox-*.dump' -mtime +{{ netbox_backup_keep_days }} -delete
+              volumeMounts:
+                - { name: backup, mountPath: /backup }
+          volumes:
+            - name: backup
+              persistentVolumeClaim: { claimName: netbox-backup }
+---
+# ---------------------------------------------------------------- Traefik routes (default wildcard certificate)
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: https-redirect
+  namespace: {{ netbox_namespace }}
+spec:
+  redirectScheme: { scheme: https, permanent: true }
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: netbox-http
+  namespace: {{ netbox_namespace }}
+spec:
+  entryPoints: [web]
+  routes:
+    - match: Host(`{{ netbox_host }}`)
+      kind: Rule
+      middlewares: [{ name: https-redirect }]
+      services: [{ name: netbox, port: 80 }]
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: netbox
+  namespace: {{ netbox_namespace }}
+spec:
+  entryPoints: [websecure]
+  routes:
+    - match: Host(`{{ netbox_host }}`)
+      kind: Rule
+      services: [{ name: netbox, port: 80 }]
+  tls: {}

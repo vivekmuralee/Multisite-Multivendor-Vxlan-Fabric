@@ -27,6 +27,7 @@ The fabrics are interconnected over an MPLS routing backbone running on Cisco IO
 | [cumulus/](cumulus/) | Cumulus Linux BGP-EVPN VXLAN fabric (Ansible roles, NVUE samples, runbook) |
 | [mpls/](mpls/) | Cisco IOS-XE MPLS backbone (P/PE): OSPF + LDP core, MP-BGP vpnv4, TENANT (Phase 2) and DCI (Phase 3) VRFs to the border leafs |
 | [kubernetes/](kubernetes/) | HA kubeadm Kubernetes lab cluster with MetalLB, Prometheus and Grafana |
+| [netbox/](netbox/) | Sync of the repo inventories into the lab NetBox (devices, interfaces, cables, IPAM, VLANs/VNIs, VRFs) |
 | [inventory/](inventory/) | Shared inventory |
 
 ## Getting started

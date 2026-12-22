@@ -185,6 +185,26 @@ gitlab_data_size: 50Gi                # repositories, PostgreSQL, uploads
 gitlab_config_size: 1Gi               # /etc/gitlab (gitlab-secrets.json - keep it with the data)
 gitlab_logs_size: 5Gi
 
+# NetBox (tag: netbox). netbox-community Helm chart for the web and worker pods; PostgreSQL and
+# Valkey from the official images (templates/netbox-backend.yaml.j2) instead of the chart's
+# Bitnami subcharts. Web on https://netbox.<ingress_wildcard>.<dns_domain> through Traefik with the
+# wildcard certificate (DNS already covered by *.<ingress_wildcard>). Admin password and the
+# other secrets are generated into kubernetes/artifacts/netbox-* (git-ignored).
+netbox_namespace: netbox
+netbox_chart_version: "8.5.0"         # NetBox v4.7.7
+netbox_host: "netbox.{{ ingress_wildcard }}.{{ dns_domain }}"
+netbox_node: kubeworker-3             # local-path: database, media and dumps stay on this worker
+netbox_admin_user: admin
+netbox_admin_email: "admin@{{ dns_domain }}"
+netbox_time_zone: UTC
+netbox_postgres_image: postgres:17-alpine
+netbox_valkey_image: valkey/valkey:8-alpine
+netbox_db_size: 10Gi
+netbox_media_size: 2Gi
+netbox_backup_size: 5Gi
+netbox_backup_schedule: "30 2 * * *"  # nightly pg_dump -Fc into the netbox-backup volume
+netbox_backup_keep_days: 7
+
 # TACACS+ AAA server (tac_plus-ng, tag: tacacs). No official image exists, so an init
 # container builds it from a pinned upstream commit on the official Debian image (~1 min),
 # and the server runs as nobody from that build. Clients must be in tacacs_clients and use
