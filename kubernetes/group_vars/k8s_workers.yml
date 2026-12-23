@@ -1,4 +1,4 @@
-# Kubelet reservations for 8 vCPU / 32 GiB worker VMs.
+# Kubelet reservations for 8 vCPU worker VMs (kubeworker-1/3 12 GiB, kubeworker-2 16 GiB).
 kubelet_system_reserved: { cpu: 500m, memory: 1Gi, ephemeral-storage: 2Gi }
 kubelet_kube_reserved:   { cpu: 500m, memory: 1Gi, ephemeral-storage: 1Gi }
 kubelet_eviction_memory: 500Mi

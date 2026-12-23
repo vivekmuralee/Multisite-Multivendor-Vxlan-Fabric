@@ -5,11 +5,12 @@
 | VM | vCPU | RAM (fixed, max = current) |
 |---|---|---|
 | kubemaster-1..3 | 2 | 8 GiB |
-| kubeworker-1..3 | 8 | 32 GiB |
+| kubeworker-1, kubeworker-3 | 8 | 12 GiB |
+| kubeworker-2 (GitLab) | 8 | 16 GiB |
 
 Keep worker RAM fixed (no balloon headroom): the kubelet reads memory at boot, so a
 max > current setting makes Kubernetes schedule against RAM the VM doesn't have.
-To resize a worker: `kubectl drain`, `virsh shutdown`, `virsh setmaxmem/setmem <vm> <N>G --config`,
+To resize a worker: `kubectl drain`, `virsh shutdown`, `virsh setmem <vm> <N>G --config` then `virsh setmaxmem <vm> <N>G --config`,
 `virsh start`, `kubectl uncordon`.
 
 | Item | Value |
@@ -40,9 +41,9 @@ exported definitions are in [libvirt/](libvirt/):
 |---|---|
 | `libvirt/network.xml` | libvirt network `network` (virbr0, NAT, 192.168.122.0/24, DHCP .128-.240) |
 | `libvirt/kubemaster-{1..3}.xml` | 2 vCPU, 8 GiB, 50 GB qcow2 in `/mnt/gns3storage/libvirt-images/` |
-| `libvirt/kubeworker-{1..3}.xml` | 8 vCPU, 32 GiB, 200 GB qcow2 (grown online from 50 GB: `virsh blockresize`, then `growpart /dev/vda 3`, `pvresize /dev/vda3`, `lvextend -r -l +100%FREE /dev/ubuntu-vg/ubuntu-lv`) |
+| `libvirt/kubeworker-{1..3}.xml` | 8 vCPU, 12 / 16 / 12 GiB, 200 GB qcow2 (grown online from 50 GB: `virsh blockresize`, then `growpart /dev/vda 3`, `pvresize /dev/vda3`, `lvextend -r -l +100%FREE /dev/ubuntu-vg/ubuntu-lv`) |
 | `libvirt/netplan-50-cloud-init.yaml.example` | static IP per node (.91-.96) |
-| `libvirt/kubeworker-{4,5}.xml` | 8 vCPU, 16 GiB, 200 GB qcow2 - built from the Ubuntu 24.04 cloud image with cloud-init (below), .97 / .98 |
+| `libvirt/kubeworker-{4,5}.xml` | 8 vCPU, 16 GiB, 200 GB qcow2 - built from the Ubuntu 24.04 cloud image with cloud-init (below), .97 / .98. Retired 2026-12-22: removed from the cluster, VMs shut off, disks kept |
 | `libvirt/cloud-init/*.example` | cloud-init seed (user + SSH key, static IP by MAC) for those cloud-image workers |
 
 All six disks live in the libvirt dir pool `kube-nvme1` (`/mnt/gns3storage/libvirt-images/`,
@@ -64,7 +65,8 @@ to the existing VMs. kubemaster-1 uses an e1000e NIC (`enp8s0`); the rest use vi
 The playbook's first play then gives each clone a unique machine-id and SSH host keys.
 
 ### Adding a worker (cloud image, no console needed)
-kubeworker-4 and kubeworker-5 were added this way (2026-12-21). Unlike .91-.96 they have a plain
+kubeworker-4 and kubeworker-5 were added this way (2026-12-21) and retired on 2026-12-22, when the
+workers were right-sized from measured use (peak 6.5 GiB on kubeworker-2, under 3.5 GiB on the others). Unlike .91-.96 they have a plain
 ext4 root on `/dev/vda1` (no LVM; the `disk` play skips them) and 16 GiB RAM: every k8s VM plus the
 GNS3 lab together allocate more RAM than the host has, so memory is the resource to watch.
 ```
