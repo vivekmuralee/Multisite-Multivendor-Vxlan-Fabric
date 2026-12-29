@@ -210,11 +210,20 @@ nv set interface vlan30 ip vrr enable on
 nv set interface vlan30 ip vrr address 10.20.30.254/24
 nv set interface vlan30 ip vrr mac-address 44:38:39:ff:00:01
 
+# DCI_STRETCH - VLAN 50 / VNI 10050. L2 only (no SVI): the one segment that
+# is stretched to the Arista site over the DCI (PC10 here on swp5 <-> PC9 on
+# arista-lf-1 Et7). The route target is pinned to <vni>:<vni> because the two
+# sites use different ASNs, so the auto-derived RTs (<asn>:<vni>) would never
+# match; the border leafs' DCI EVPN filter also matches on this RT.
+nv set bridge domain br_default vlan 50 vni 10050
+nv set evpn vni 10050 route-target both 10050:10050
+
 nv config apply -y
 
 # Verify
-nv show bridge domain br_default vlan             # 10/20/30 -> VNIs (+100 auto)
-nv show evpn vni                                  # 10010/10020/10030 L2 + 10100 L3
+nv show bridge domain br_default vlan             # 10/20/30/50 -> VNIs (+100 auto)
+nv show evpn vni                                  # 10010/10020/10030/10050 L2 + 10100 L3
+sudo vtysh -c "show evpn vni 10050"               # RT 10050:10050 import/export
 nv show interface vlan10 ip vrr                   # 10.20.10.254/24
 sudo vtysh -c "show bgp l2vpn evpn route type multicast"   # type-3 per VNI per VTEP
 sudo vtysh -c "show evpn vni 10010"               # remote VTEPs (other leafs)
@@ -225,7 +234,9 @@ Step 6 - Endpoint access ports (test hosts)
 -------------------------------------------------------------------------------
 # Untagged access ports for test hosts / VMs, one per tenant VLAN. Adjust the
 # swp numbers to your cabling - swp1/swp2 are the spine uplinks.
-#   swp3 -> VLAN 10 (WEB)   swp4 -> VLAN 20 (APP)   swp5 -> VLAN 30 (DB)
+#   swp3 -> VLAN 10 (WEB)   swp4 -> VLAN 20 (APP)   swp5 -> VLAN 50 (PC10-DCI)
+# On cl-lf-1, swp5 carries PC10 on the stretched VLAN 50 (host_vars/cl-lf-1.yml)
+# instead of a VLAN 30 test host; VLAN 30 still has PC-3 on cl-lf-3 swp5.
 # "bridge domain br_default access <vlan>" adds the port to the VLAN-aware
 # bridge as an untagged member of that VLAN only.
 nv set interface swp3 link state up
@@ -237,8 +248,8 @@ nv set interface swp4 description "TEST-HOST APP VLAN20"
 nv set interface swp4 bridge domain br_default access 20
 
 nv set interface swp5 link state up
-nv set interface swp5 description "TEST-HOST DB VLAN30"
-nv set interface swp5 bridge domain br_default access 30
+nv set interface swp5 description "PC10-DCI"
+nv set interface swp5 bridge domain br_default access 50
 
 # Optional - one tagged (trunk) port carrying all tenant VLANs, e.g. to a
 # hypervisor or a host with VLAN sub-interfaces:
@@ -250,7 +261,7 @@ nv config apply -y
 
 # Verify the switch side
 nv show interface swp3 bridge domain br_default   # access 10
-nv show bridge domain br_default vlan             # swp3/4/5 members of 10/20/30
+nv show bridge domain br_default vlan             # swp3/4/5 members of 10/20/50
 bridge vlan show | grep -E "swp[3-5]"             # PVID / Egress Untagged
 
 # Test PC for this leaf: PC-1 on swp3, VLAN 10, 10.20.10.11/24, gateway 10.20.10.254
@@ -267,6 +278,12 @@ bridge vlan show | grep -E "swp[3-5]"             # PVID / Egress Untagged
 #   ping 10.20.10.14        # PC-4 on cl-lf-4, same VLAN  -> L2 VNI 10010
 #   ping 10.20.20.12        # PC-2 on cl-lf-2, VLAN 20    -> routed over L3 VNI 10100
 #   traceroute -n 10.20.20.12   # hop 1 10.20.10.254 (this leaf), hop 2 PC-2
+#
+# Stretched VLAN 50 - PC10 on swp5, 10.50.50.10/24, no gateway (L2 only).
+# Needs the border leafs' DCI (cl-bl-lf-1/2 steps 6-7) up. On PC10:
+#   sudo ip addr add 10.50.50.10/24 dev eth1 ; sudo ip link set eth1 up
+#   ping 10.50.50.9           # PC9 on arista-lf-1 Et7 -> L2 VNI 10050 across the DCI
+# then here: sudo vtysh -c "show evpn mac vni 10050"   # PC9's MAC via an Arista VTEP (10.255.1.x)
 
 # Verify on the switch after the hosts have sent traffic
 nv show bridge domain br_default mac-table        # host MACs local on swp3/4/5
