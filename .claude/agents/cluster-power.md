@@ -53,16 +53,23 @@ cluster with Rancher, which manages this cluster as `kube-lab`, and a standalone
   Rancher.
 
 What it does:
-- shutdown: refuses if an ansible-playbook run against the cluster is in progress; scales the
-  stateful apps (GitLab) to 0 and records their replica counts in an annotation; cordons every
-  node; `virsh shutdown` the three workers and waits; then the three masters and waits.
+- shutdown: refuses if an ansible-playbook run against the cluster is in progress. It stops every
+  application gracefully, tier by tier (apps such as GitLab/NetBox/Grafana, then Prometheus and
+  Alertmanager, then operators, then data stores such as NetBox PostgreSQL, then the fabric
+  services DNS/NTP/TACACS+/Traefik). It scales each to 0, records its replica count in an
+  annotation, and waits for its pods to exit. Then it cordons every node, runs `virsh shutdown` on
+  the three workers and waits, then on the three masters and waits. Logged as
+  `stopping tier N (...)` / `tier N stopped`; a WARNING means a tier's pods did not exit in time.
 - startup: starts the masters, waits for the API VIP 192.168.122.90:6443, starts the workers,
-  waits for all nodes Ready, uncordons, restores the recorded replica counts, then runs
-  `validate --wait 900` and exits 0 only if every check passes.
+  waits for all nodes Ready, uncordons, and starts the applications again one at a time in reverse
+  tier order (fabric services DNS -> NTP -> TACACS+ -> Traefik, data stores, operators,
+  Prometheus/Alertmanager, apps). Each must be ready before the next starts (`ns/name ready
+  (n/n) in Ns`); a `WARNING: ... not ready after 600s` is logged and the next one starts anyway.
+  Then it runs `validate --wait 900` and exits 0 only if every check passes.
   If validation fails, startup runs up to 3 rounds of `remediate` + `validate --wait 300` itself.
 - remediate: applies safe, idempotent fixes for whatever is failing, then validates (each fix
   is logged as `FIX: ...`): start kube VMs that are off; restart containerd+kubelet (via the
-  repo's ansible) on NotReady nodes; uncordon; restore saved GitLab replicas; delete
+  repo's ansible) on NotReady nodes; uncordon; restore saved app replicas; delete
   controller-owned pods that are CrashLoopBackOff/Error/ImagePull*/Failed/Unknown, or not ready
   for >10 min; rollout restart the Deployment behind a failing service check (dns, ntp, tacacs,
   traefik, grafana); restart the MetalLB speaker once if LoadBalancer IPs don't answer.
