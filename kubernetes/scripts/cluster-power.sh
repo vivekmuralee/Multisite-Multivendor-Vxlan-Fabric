@@ -48,7 +48,9 @@ DATA_RE='(postgres|valkey|redis|mysql|mariadb|memcached|mongo)'
 FABRIC_NS_RE='^(netsvc|aaa|traefik)$'
 TIER_NAMES=([1]="apps" [2]="Prometheus/Alertmanager" [3]="operators" [4]="data stores" [5]="fabric services")
 APP_STOP_TIMEOUT=${APP_STOP_TIMEOUT:-300}    # per tier: wait for its pods to exit
-APP_START_TIMEOUT=${APP_START_TIMEOUT:-300}  # per data-store/operator workload: wait for rollout on startup
+APP_START_TIMEOUT=${APP_START_TIMEOUT:-600}  # per workload on startup: wait until all its replicas are ready
+# start order inside the fabric tier (others: StatefulSets first, then by namespace/name)
+FABRIC_ORDER=(netsvc/dns netsvc/ntp aaa/tacacs traefik/traefik)
 ANNOTATION="lab.internal/replicas-before-shutdown"
 VM_SHUTDOWN_TIMEOUT=${VM_SHUTDOWN_TIMEOUT:-240}
 API_TIMEOUT=${API_TIMEOUT:-600}
@@ -108,7 +110,7 @@ api_up() { k get --raw=/readyz >/dev/null 2>&1; }
 # StatefulSets owned by a Prometheus/Alertmanager resource are left to the operator.
 app_plan() {
   { k get deploy,sts -A -o json; echo; k get prometheus,alertmanager -A -o json 2>/dev/null || echo '{"items":[]}'; } |
-  SYS="$SYSTEM_NS_RE" DATA="$DATA_RE" FAB="$FABRIC_NS_RE" ANN="$ANNOTATION" python3 -c '
+  SYS="$SYSTEM_NS_RE" DATA="$DATA_RE" FAB="$FABRIC_NS_RE" ANN="$ANNOTATION" ORDER="${FABRIC_ORDER[*]}" python3 -c '
 import json, os, re, sys
 txt, dec, i, items = sys.stdin.read(), json.JSONDecoder(), 0, []
 while True:
@@ -130,8 +132,11 @@ for o in items:
     elif kind == "StatefulSet" or re.search(os.environ["DATA"], name): tier = 4
     elif re.match(os.environ["FAB"], ns): tier = 5
     else: tier = 1
-    rows.append((tier, short[kind], ns, name, rep, saved))
-for r in sorted(rows): print(*r)
+    order = os.environ["ORDER"].split()
+    rank = order.index(f"{ns}/{name}") if f"{ns}/{name}" in order else len(order)
+    rank = rank * 2 + (0 if kind == "StatefulSet" else 1)       # StatefulSets (databases) before Deployments
+    rows.append((tier, rank, ns, name, short[kind], rep, saved))
+for t, _, ns, name, kind, rep, saved in sorted(rows): print(t, kind, ns, name, rep, saved)
 '
 }
 # scale_app KIND NS NAME N  (operator CRs are scaled through spec.replicas)
@@ -179,28 +184,49 @@ stop_apps() {
   done
 }
 
-# restore_apps: scale every application with a saved replica count back, tier 5 -> 1. Data stores
-# and operators are waited for (rollout) so their clients start against a running backend.
+# wait_app_ready KIND NS NAME WANT: wait until WANT replicas are ready (for a Prometheus or
+# Alertmanager resource: the StatefulSet its operator manages). Returns 1 after APP_START_TIMEOUT.
+wait_app_ready() {
+  local kind=$1 ns=$2 name=$3 want=$4 end=$((SECONDS + APP_START_TIMEOUT)) ready
+  case "$kind" in prometheus|alertmanager) name="$kind-$name"; kind=sts ;; esac
+  while :; do
+    ready=$(k -n "$ns" get "$kind" "$name" -o jsonpath='{.status.readyReplicas}' 2>/dev/null || true)
+    (( ${ready:-0} >= want )) && return 0
+    (( SECONDS > end )) && return 1
+    sleep 5
+  done
+}
+
+# restore_apps: start the applications that have a saved replica count ONE AT A TIME, tier 5 -> 1
+# (fabric services, data stores, operators, Prometheus/Alertmanager, apps). Each must have all
+# its replicas ready before the next one starts; after APP_START_TIMEOUT it is logged as a
+# WARNING and the next one starts anyway (validation reports what is still down).
 restore_apps() {
-  local plan tier kind ns name rep saved
+  local plan tier kind ns name rep saved t0 secs n=0 slow=()
   plan=$(app_plan) || { log "WARNING: could not list applications; nothing restored"; return 0; }
   for tier in 5 4 3 2 1; do
-    local -a done_=()
+    local first=1
     while read -r -u 3 t kind ns name rep saved; do
       [[ "$t" == "$tier" && "$saved" != "-" ]] || continue
-      restore_replicas "$kind" "$ns" "$name" "$saved" && done_+=("$ns/$name($saved)")
+      (( first )) && { log "starting tier $tier (${TIER_NAMES[$tier]})"; first=0; }
+      t0=$SECONDS
+      if ! restore_replicas "$kind" "$ns" "$name" "$saved"; then
+        log "WARNING: could not scale $kind $ns/$name to $saved"; slow+=("$ns/$name"); continue
+      fi
+      if wait_app_ready "$kind" "$ns" "$name" "$saved"; then
+        secs=$((SECONDS - t0))
+        log "  $ns/$name ready ($saved/$saved) in ${secs}s"
+        ev app_restored "tier $tier $ns/$name replicas 0 -> $saved, ready in ${secs}s"
+      else
+        log "  WARNING: $ns/$name not ready after ${APP_START_TIMEOUT}s; starting the next one (validation will report it)"
+        ev app_restored "tier $tier $ns/$name replicas 0 -> $saved, NOT ready after ${APP_START_TIMEOUT}s"
+        slow+=("$ns/$name")
+      fi
+      n=$((n + 1))
     done 3<<<"$plan"
-    (( ${#done_[@]} )) || continue
-    log "started tier $tier (${TIER_NAMES[$tier]}): ${done_[*]}"
-    ev app_restored "tier $tier ${TIER_NAMES[$tier]}: ${done_[*]}"
-    if (( tier == 3 || tier == 4 )); then
-      while read -r -u 3 t kind ns name rep saved; do
-        [[ "$t" == "$tier" && "$saved" != "-" && ( "$kind" == deploy || "$kind" == sts ) ]] || continue
-        k -n "$ns" rollout status "$kind/$name" --timeout="${APP_START_TIMEOUT}s" >/dev/null 2>&1 \
-          || log "WARNING: $ns/$name not ready after ${APP_START_TIMEOUT}s; continuing (validation will report it)"
-      done 3<<<"$plan"
-    fi
   done
+  (( n )) && log "applications started: $n$( (( ${#slow[@]} )) && echo ", not ready in time: ${slow[*]}")"
+  return 0
 }
 
 wait_api() {
@@ -308,7 +334,7 @@ cmd_startup() {
   wait_nodes_ready; ev nodes_ready "$(k get nodes --no-headers | wc -l) nodes Ready"
   log "uncordon all nodes"
   k uncordon "${MASTERS[@]}" "${WORKERS[@]}" >/dev/null; ev uncordoned
-  log "starting applications (tier 5 -> 1)"
+  log "starting applications one at a time (tier 5 -> 1)"
   restore_apps
   log "startup done; validating services (waits up to ${VALIDATE_TIMEOUT}s for apps such as GitLab)"
   VALIDATE_PHASE="startup validation"
@@ -569,7 +595,7 @@ cmd_remediate() {
     [[ "$saved" == "-" ]] && continue
     fix Workloads "$ns/$name" "scale $kind $ns/$name to saved replicas $saved" "replicas not restored after shutdown" \
       -- restore_replicas "$kind" "$ns" "$name" "$saved"
-  done 3< <(app_plan | sort -k1,1nr)
+  done 3< <(app_plan | sort -s -k1,1nr)
   # 5. stuck pods owned by a controller: delete so they are recreated (no --force)
   k get pods -A -o json | STUCK_AGE="$STUCK_AGE" python3 -c '
 import json, os, sys, datetime as dt

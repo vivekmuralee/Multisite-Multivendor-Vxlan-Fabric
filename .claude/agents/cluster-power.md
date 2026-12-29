@@ -61,9 +61,11 @@ What it does:
   the three workers and waits, then on the three masters and waits. Logged as
   `stopping tier N (...)` / `tier N stopped`; a WARNING means a tier's pods did not exit in time.
 - startup: starts the masters, waits for the API VIP 192.168.122.90:6443, starts the workers,
-  waits for all nodes Ready, uncordons, restores the recorded replica counts in reverse tier order
-  (fabric services, data stores, operators, Prometheus/Alertmanager, apps), then runs
-  `validate --wait 900` and exits 0 only if every check passes.
+  waits for all nodes Ready, uncordons, and starts the applications again one at a time in reverse
+  tier order (fabric services DNS -> NTP -> TACACS+ -> Traefik, data stores, operators,
+  Prometheus/Alertmanager, apps). Each must be ready before the next starts (`ns/name ready
+  (n/n) in Ns`); a `WARNING: ... not ready after 600s` is logged and the next one starts anyway.
+  Then it runs `validate --wait 900` and exits 0 only if every check passes.
   If validation fails, startup runs up to 3 rounds of `remediate` + `validate --wait 300` itself.
 - remediate: applies safe, idempotent fixes for whatever is failing, then validates (each fix
   is logged as `FIX: ...`): start kube VMs that are off; restart containerd+kubelet (via the

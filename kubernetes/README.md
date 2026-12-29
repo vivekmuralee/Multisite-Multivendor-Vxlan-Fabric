@@ -167,8 +167,13 @@ kubernetes/scripts/cluster-power.sh status
   5. fabric services: `netsvc` (DNS, NTP), `aaa` (TACACS+), `traefik`
 
   Each object's replica count is saved in the annotation `lab.internal/replicas-before-shutdown`.
-  `startup` restores them from tier 5 down to 1 and waits for the data stores and operators to be
-  ready before it starts their clients. `remediate` restores anything still saved. The system
+  `startup` brings the applications back **one at a time**, from tier 5 down to 1. Inside the
+  fabric tier the order is DNS, NTP, TACACS+, Traefik (`FABRIC_ORDER`), and databases come before
+  caches. Each workload must have all its replicas ready (for Prometheus/Alertmanager, the
+  StatefulSet their operator recreates) before the next one is started. After
+  `APP_START_TIMEOUT` (600 s) it is logged as a WARNING and the next one starts anyway, so the
+  validation reports it. Each one's time to ready is recorded as an `app_restored` milestone in
+  the startup report. `remediate` restores anything still saved. The system
   namespaces (`kube-system`, Calico, MetalLB, cert-manager, `local-path-storage`, `cattle-*`)
   are never scaled. Objects already at 0 with no saved count stay at 0. `status` lists what is
   currently stopped. New Deployments/StatefulSets are picked up automatically; tune the tiers
