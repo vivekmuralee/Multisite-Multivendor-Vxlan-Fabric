@@ -118,8 +118,8 @@ Before rebooting or patching the workstation, use
 subagent `cluster-power` ([.claude/agents/cluster-power.md](../.claude/agents/cluster-power.md)),
 which runs the script, checks the result and reports back.
 ```
-kubernetes/scripts/cluster-power.sh shutdown   # scale GitLab to 0, cordon, stop workers, then masters
-kubernetes/scripts/cluster-power.sh startup    # ubuntu-server sub-task, masters, API, workers, uncordon, GitLab, validate
+kubernetes/scripts/cluster-power.sh shutdown   # stop all apps tier by tier, cordon, stop workers, then masters
+kubernetes/scripts/cluster-power.sh startup    # ubuntu-server sub-task, masters, API, workers, uncordon, apps, validate
 kubernetes/scripts/cluster-power.sh validate   # PASS/FAIL per service; --wait N retries for N seconds
 kubernetes/scripts/cluster-power.sh remediate  # apply safe fixes for what is failing, then validate
 kubernetes/scripts/cluster-power.sh status
@@ -132,7 +132,7 @@ kubernetes/scripts/cluster-power.sh status
   the switches depend on the cluster's DNS, NTP and TACACS+.
 - If validation fails, `startup` runs up to 3 rounds of `remediate`. The fixes are logged as
   `FIX:`: start kube VMs that are off, restart containerd/kubelet on NotReady nodes, uncordon,
-  restore GitLab replicas, delete crash-looping or long-unready controller-owned pods,
+  restore saved app replicas, delete crash-looping or long-unready controller-owned pods,
   rollout-restart the Deployment behind a failing service, and restart the MetalLB speaker once.
   It never deletes PVCs, edits config, runs playbooks or force-stops a VM. The `cluster-power`
   agent goes further within a fixed allowed list (see the agent file) and reports every fix.
@@ -154,8 +154,25 @@ kubernetes/scripts/cluster-power.sh status
   with recurring issues. Print one with `kubernetes/scripts/cluster-power.sh report [--run N]`.
 - The fabric scrape jobs (switch SNMP, NVUE BGP, gNMI) are shown as INFO, not failures. They stay
   down until the GNS3 lab is running. Run `validate` again afterwards to see them come up.
-- GitLab's replica count is saved in the annotation `lab.internal/replicas-before-shutdown`
-  and restored on startup. Add other stateful Deployments to `STATEFUL_DEPLOYS` in the script.
+- Graceful application shutdown: kubelet graceful node shutdown is off (`shutdownGracePeriod: 0s`),
+  so a VM power-off would kill pods mid-write. Before power-off, `shutdown` therefore scales every
+  application to 0 in dependency order and waits up to `APP_STOP_TIMEOUT` (300 s) per tier for
+  the pods to exit on SIGTERM:
+  1. apps: GitLab, NetBox and its worker, Grafana, ZTP, exporters, kube-state-metrics, and any new app
+  2. Prometheus and Alertmanager, scaled through their operator resources (`spec.replicas`) so
+     the operator does not undo it, and so Prometheus flushes its TSDB head
+  3. operators (`kps-operator`)
+  4. data stores: StatefulSets and `*postgres*` / `*valkey*` / `*redis*` / ... (NetBox PostgreSQL
+     checkpoints and stops cleanly once its clients are gone)
+  5. fabric services: `netsvc` (DNS, NTP), `aaa` (TACACS+), `traefik`
+
+  Each object's replica count is saved in the annotation `lab.internal/replicas-before-shutdown`.
+  `startup` restores them from tier 5 down to 1 and waits for the data stores and operators to be
+  ready before it starts their clients. `remediate` restores anything still saved. The system
+  namespaces (`kube-system`, Calico, MetalLB, cert-manager, `local-path-storage`, `cattle-*`)
+  are never scaled. Objects already at 0 with no saved count stay at 0. `status` lists what is
+  currently stopped. New Deployments/StatefulSets are picked up automatically; tune the tiers
+  with `SYSTEM_NS_RE`, `DATA_RE` and `FABRIC_NS_RE` in the script.
 - `ubuntu-server` (Kubespray + Rancher + Prometheus :9090) is a **sub-task of every startup**:
   started first, checked in its own section (`SUBTASK ubuntu-server: READY|NOT READY`), and
   reported separately in the startup report and history. It does not decide READY: the GNS3
@@ -312,8 +329,9 @@ name nothing on the internet can reach), so the lab signs its own certificates:
   restarts the worker if its init container gave up, fetches `/login/` over HTTPS verifying against
   the lab CA, and calls `/api/status/` with the admin token.
 - **Data:** `netbox/sync_inventory.py` (repo root) fills it from the inventories - see [netbox/README.md](../netbox/README.md).
-- **Power off/on:** `scripts/cluster-power.sh` does not scale NetBox down first (only GitLab);
-  PostgreSQL recovers from its WAL after a VM power-off, but the nightly dump is the safety net.
+- **Power off/on:** `scripts/cluster-power.sh shutdown` stops NetBox and its worker first, then
+  Valkey and PostgreSQL, so PostgreSQL shuts down cleanly. Startup brings PostgreSQL back first.
+  The nightly dump is still the safety net.
 
 ## Kubelet reservations and serving certs
 Drop-in `/etc/kubernetes/kubelet.conf.d/50-reservations.conf` (enabled via
