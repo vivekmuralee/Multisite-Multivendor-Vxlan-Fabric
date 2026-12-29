@@ -16,7 +16,7 @@ k8s_cluster_name: kube-lab
 k8s_first_master: "{{ groups['k8s_masters'][0] }}"
 
 # MetalLB (L2 mode) for Services of type LoadBalancer.
-# Outside libvirt DHCP (.128-.240), node IPs (.90-.97) and ubuntu-server (.100).
+# Outside libvirt DHCP (.128-.240), node IPs (.90 VIP, .91-.96) and ubuntu-server (.100).
 metallb_version: "v0.16.2"
 metallb_pool_name: lab-pool
 metallb_addresses:

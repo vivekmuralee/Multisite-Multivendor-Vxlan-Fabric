@@ -43,8 +43,7 @@ exported definitions are in [libvirt/](libvirt/):
 | `libvirt/kubemaster-{1..3}.xml` | 2 vCPU, 8 GiB, 50 GB qcow2 in `/mnt/gns3storage/libvirt-images/` |
 | `libvirt/kubeworker-{1..3}.xml` | 8 vCPU, 12 / 16 / 12 GiB, 200 GB qcow2 (grown online from 50 GB: `virsh blockresize`, then `growpart /dev/vda 3`, `pvresize /dev/vda3`, `lvextend -r -l +100%FREE /dev/ubuntu-vg/ubuntu-lv`) |
 | `libvirt/netplan-50-cloud-init.yaml.example` | static IP per node (.91-.96) |
-| `libvirt/kubeworker-{4,5}.xml` | 8 vCPU, 16 GiB, 200 GB qcow2 - built from the Ubuntu 24.04 cloud image with cloud-init (below), .97 / .98. Retired 2026-12-22: removed from the cluster, VMs shut off, disks kept |
-| `libvirt/cloud-init/*.example` | cloud-init seed (user + SSH key, static IP by MAC) for those cloud-image workers |
+| `libvirt/cloud-init/*.example` | cloud-init seed (user + SSH key, static IP by MAC) for a worker built from the cloud image ([Adding a worker](#adding-a-worker-cloud-image-no-console-needed)) |
 
 All six disks live in the libvirt dir pool `kube-nvme1` (`/mnt/gns3storage/libvirt-images/`,
 a dedicated NVMe), not the `default` pool on the root disk. They were moved there one VM at
@@ -65,10 +64,13 @@ to the existing VMs. kubemaster-1 uses an e1000e NIC (`enp8s0`); the rest use vi
 The playbook's first play then gives each clone a unique machine-id and SSH host keys.
 
 ### Adding a worker (cloud image, no console needed)
-kubeworker-4 and kubeworker-5 were added this way (2026-12-21) and retired on 2026-12-22, when the
-workers were right-sized from measured use (peak 6.5 GiB on kubeworker-2, under 3.5 GiB on the others). Unlike .91-.96 they have a plain
-ext4 root on `/dev/vda1` (no LVM; the `disk` play skips them) and 16 GiB RAM: every k8s VM plus the
-GNS3 lab together allocate more RAM than the host has, so memory is the resource to watch.
+This procedure was used for kubeworker-4 and kubeworker-5 (added 2026-12-21, retired 2026-12-22
+when the workers were right-sized from measured use: peak 6.5 GiB on kubeworker-2, under 3.5 GiB
+on the others; their VMs and disks are then deleted from the host with
+`virsh undefine --remove-all-storage`). Unlike .91-.96, a worker built this way has a
+plain ext4 root on `/dev/vda1` (no LVM; the `disk` play skips it). Size its RAM from measured use:
+every k8s VM plus the GNS3 lab together allocate more RAM than the host has, so memory is the
+resource to watch.
 ```
 # 1. image (verify against SHA256SUMS) -> 200G qcow2
 curl -LO https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-amd64.img
@@ -78,7 +80,7 @@ xorriso -as mkisofs -o seed.iso -V cidata -J -r user-data meta-data network-conf
 # 3. into the kube-nvme1 pool (works without root: libvirt writes the files)
 virsh vol-create-as kube-nvme1 kubeworker-N.qcow2 1M --format raw && virsh vol-upload --pool kube-nvme1 kubeworker-N.qcow2 kubeworker-N.qcow2
 virsh vol-create-as kube-nvme1 kubeworker-N-seed.iso 1M --format raw && virsh vol-upload --pool kube-nvme1 kubeworker-N-seed.iso seed.iso
-# 4. VM (or: virsh define libvirt/kubeworker-N.xml after editing name/UUID/MAC/paths)
+# 4. VM (or: virsh dumpxml kubeworker-1 > kubeworker-N.xml, edit name/UUID/MAC/disk paths, virsh define)
 virt-install --name kubeworker-N --memory 16384 --vcpus 8 --cpu host-passthrough --machine q35 --osinfo ubuntu24.04 \
   --disk vol=kube-nvme1/kubeworker-N.qcow2,format=qcow2,bus=virtio,cache=none,discard=unmap \
   --disk vol=kube-nvme1/kubeworker-N-seed.iso,device=cdrom,bus=sata,readonly=on \
