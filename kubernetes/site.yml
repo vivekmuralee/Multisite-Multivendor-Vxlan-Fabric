@@ -563,8 +563,8 @@
   hosts: k8s
   tags: [disk]
   tasks:
-    # kubeworker-4/5 are built from the Ubuntu cloud image: plain ext4 root on /dev/vda1, grown
-    # by cloud-init at first boot. Only the installer-built nodes have the LVM root.
+    # Workers built from the Ubuntu cloud image (README: "Adding a worker") have a plain ext4 root
+    # on /dev/vda1, grown by cloud-init at first boot. Only the installer-built nodes have the LVM root.
     - name: Root LV present
       ansible.builtin.stat:
         path: "{{ root_lv }}"
